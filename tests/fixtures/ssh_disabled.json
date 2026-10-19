@@ -1,0 +1,18 @@
+{
+  "description": "Synthetic host without an SSH server: no SSH rule applies, even though the settings are at their weak defaults.",
+  "options": {
+    "services.openssh.enable": false,
+    "services.openssh.settings.PermitRootLogin": "prohibit-password",
+    "services.openssh.settings.PasswordAuthentication": true,
+    "services.openssh.settings.KbdInteractiveAuthentication": true,
+    "services.openssh.settings.X11Forwarding": false,
+    "services.fail2ban.enable": false
+  },
+  "expected": {
+    "SSH-001": "not_applicable",
+    "SSH-002": "not_applicable",
+    "SSH-003": "not_applicable",
+    "SSH-004": "not_applicable",
+    "SSH-005": "not_applicable"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "description": "Synthetic host: firewall on, but database ports are open on every interface.",
+  "options": {
+    "networking.firewall.enable": true,
+    "networking.firewall.allowedTCPPorts": [22, 80, 443, 3306, 6379],
+    "networking.firewall.allowPing": true
+  },
+  "expected": {
+    "FW-001": "pass",
+    "FW-002": "fail",
+    "FW-003": "fail"
+  }
+}

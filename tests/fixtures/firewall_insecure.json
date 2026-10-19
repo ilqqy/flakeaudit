@@ -1,13 +1,19 @@
 {
-  "description": "Synthetic host: firewall off, database ports open, ping on.",
+  "description": "Synthetic host: firewall off, so the port and ping rules do not apply.",
   "options": {
     "networking.firewall.enable": false,
-    "networking.firewall.allowedTCPPorts": [22, 80, 443, 3306, 6379],
+    "networking.firewall.allowedTCPPorts": [
+      22,
+      80,
+      443,
+      3306,
+      6379
+    ],
     "networking.firewall.allowPing": true
   },
   "expected": {
     "FW-001": "fail",
-    "FW-002": "fail",
-    "FW-003": "fail"
+    "FW-002": "not_applicable",
+    "FW-003": "not_applicable"
   }
 }

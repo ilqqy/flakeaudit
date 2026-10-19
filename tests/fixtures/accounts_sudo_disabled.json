@@ -1,0 +1,12 @@
+{
+  "description": "Synthetic host with sudo disabled (for example replaced by sudo-rs): the sudo rules do not apply.",
+  "options": {
+    "security.sudo.enable": false,
+    "security.sudo.wheelNeedsPassword": false,
+    "security.sudo.execWheelOnly": false
+  },
+  "expected": {
+    "SUDO-001": "not_applicable",
+    "SUDO-002": "not_applicable"
+  }
+}

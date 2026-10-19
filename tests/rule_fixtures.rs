@@ -1,4 +1,4 @@
-//! Runs every rule check against the synthetic hosts in `tests/fixtures/`.
+//! Runs the rules against the synthetic hosts in `tests/fixtures/`.
 //!
 //! Each fixture is a JSON object:
 //!
@@ -6,13 +6,14 @@
 //! {
 //!   "description": "what this synthetic host is",
 //!   "options": { "<option path>": <evaluated value>, ... },
-//!   "expected": { "<rule id>": "pass" | "fail" | "error", ... }
+//!   "expected": { "<rule id>": "pass" | "fail" | "not_applicable" | "error", ... }
 //! }
 //! ```
 //!
-//! `options` holds what `nix eval --json` would print for each option path.
-//! For every rule listed in `expected`, the test looks up the rule's
-//! `option_path` in `options`, runs the check and compares the outcome kind.
+//! `options` holds what `nix eval --json` would print for each option path,
+//! including the `applies_if` options. The rules listed in `expected` go
+//! through the real runner ([`run_rules`]), so conditions are honoured: an
+//! option missing from `options` shows up as an `error`.
 
 // clippy.toml allows unwrap only inside #[test] functions; the helpers below
 // are test code too, and a panic is the right way for them to fail.
@@ -24,6 +25,7 @@ use std::path::PathBuf;
 
 use flakeaudit::model::{Outcome, Rule};
 use flakeaudit::rules::all_rules;
+use flakeaudit::runner::{run_rules, Values};
 use serde_json::Value;
 
 fn fixtures_dir() -> PathBuf {
@@ -52,13 +54,6 @@ fn outcome_kind(outcome: &Outcome) -> &'static str {
     }
 }
 
-fn find_rule<'a>(rules: &'a [Rule], id: &str) -> &'a Rule {
-    match rules.iter().find(|rule| rule.id == id) {
-        Some(rule) => rule,
-        None => panic!("no rule with id {id}"),
-    }
-}
-
 /// One expectation from one fixture, after running the check.
 struct CheckResult {
     fixture: String,
@@ -68,7 +63,6 @@ struct CheckResult {
 }
 
 fn run_all_fixtures() -> Vec<CheckResult> {
-    let rules = all_rules();
     let mut results = Vec::new();
     for path in fixture_files() {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
@@ -82,19 +76,30 @@ fn run_all_fixtures() -> Vec<CheckResult> {
             .as_object()
             .unwrap_or_else(|| panic!("{name}: \"expected\" must be an object"));
 
-        for (id, kind) in expected {
-            let rule = find_rule(&rules, id);
-            let value = options
-                .get(&rule.option_path)
-                .unwrap_or_else(|| panic!("{name}: {id} needs option {}", rule.option_path));
-            let kind = kind
+        let mut values = Values::new();
+        for (path, value) in options {
+            values.insert(path.clone(), Ok(value.clone()));
+        }
+
+        // Only the rules this fixture has expectations for.
+        let mut rules: Vec<Rule> = Vec::new();
+        for id in expected.keys() {
+            match all_rules().into_iter().find(|rule| &rule.id == id) {
+                Some(rule) => rules.push(rule),
+                None => panic!("{name}: no rule with id {id}"),
+            }
+        }
+
+        for finding in run_rules(&rules, &values) {
+            let id = &finding.rule.id;
+            let kind = expected[id]
                 .as_str()
                 .unwrap_or_else(|| panic!("{name}: expected kind for {id} must be a string"));
             results.push(CheckResult {
                 fixture: name.clone(),
                 rule_id: id.clone(),
                 expected: kind.to_string(),
-                actual: outcome_kind(&(rule.check)(value)).to_string(),
+                actual: outcome_kind(&finding.outcome).to_string(),
             });
         }
     }
