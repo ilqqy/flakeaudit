@@ -1,0 +1,47 @@
+# Cargo runs inside `nix develop` so CI uses exactly the toolchain pinned in
+# flake.lock (cargo, rustc, clippy, rustfmt), the same one used locally.
+# Nix itself is also needed because the integration tests call the `nix` binary.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
+        with:
+          extra_nix_config: experimental-features = nix-command flakes
+
+      - name: Show versions
+        run: |
+          nix --version
+          nix develop -c cargo --version
+
+      - name: Check formatting
+        run: nix develop -c cargo fmt --check
+
+      - name: Run clippy
+        run: nix develop -c cargo clippy --all-targets -- -D warnings
+
+      - name: Run tests
+        run: nix develop -c cargo test
+
+      - name: Run the real-nixpkgs end-to-end test (needs network)
+        run: nix develop -c cargo test --test cli -- --ignored

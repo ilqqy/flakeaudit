@@ -1,0 +1,208 @@
+// Clippy's test exemption does not cover helper functions in integration-test files.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+//! End-to-end tests: run the real `flakeaudit` binary against small flakes.
+//!
+//! Most tests use `tests/fixtures/fake-flake`, whose hosts are plain
+//! attribute sets, so they are fast and need no network. One ignored test
+//! evaluates a real NixOS system and needs network access.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::Value;
+
+/// Copies the `flake.nix` of a fixture into a fresh directory and returns
+/// that directory. The result is a plain path flake that does not depend on
+/// git. The directory is named after the test, so tests never share one.
+fn copy_flake(fixture: &str, test_name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "flakeaudit-test-{}-{}",
+        std::process::id(),
+        test_name
+    ));
+    if dir.exists() {
+        fs::remove_dir_all(&dir).unwrap();
+    }
+    fs::create_dir_all(&dir).unwrap();
+
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(fixture)
+        .join("flake.nix");
+    fs::copy(source, dir.join("flake.nix")).unwrap();
+    dir
+}
+
+/// Runs the flakeaudit binary with `args` and waits for it to finish.
+fn run(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_flakeaudit"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+/// Runs flakeaudit on `host` of the flake in `dir`, with extra arguments.
+fn run_host(dir: &Path, host: &str, extra: &[&str]) -> Output {
+    let mut args = vec!["--flake", dir.to_str().unwrap(), "--host", host];
+    args.extend_from_slice(extra);
+    run(&args)
+}
+
+/// Parses a JSON report and maps each rule id to its outcome.
+fn json_outcomes(stdout: &[u8]) -> HashMap<String, String> {
+    let report: Value = serde_json::from_slice(stdout).unwrap();
+    let mut outcomes = HashMap::new();
+    for finding in report["findings"].as_array().unwrap() {
+        let id = finding["id"].as_str().unwrap().to_string();
+        let outcome = finding["outcome"].as_str().unwrap().to_string();
+        outcomes.insert(id, outcome);
+    }
+    outcomes
+}
+
+/// The message of one rule in a JSON report.
+fn json_message(stdout: &[u8], id: &str) -> String {
+    let report: Value = serde_json::from_slice(stdout).unwrap();
+    for finding in report["findings"].as_array().unwrap() {
+        if finding["id"] == id {
+            return finding["message"].as_str().unwrap().to_string();
+        }
+    }
+    panic!("rule {id} is not in the report");
+}
+
+fn stdout_text(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr_text(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn hardened_host_passes_every_rule() {
+    let dir = copy_flake("fake-flake", "hardened_terminal");
+    let output = run_host(&dir, "hardened", &[]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_text(&output));
+    assert!(stdout_text(&output)
+        .contains("16 rules: 0 failed, 0 could not be checked, 16 passed, 0 not applicable"));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn weak_host_reports_each_kind_of_outcome() {
+    let dir = copy_flake("fake-flake", "weak_json");
+    let output = run_host(&dir, "weak", &["--format", "json"]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr_text(&output));
+    let outcomes = json_outcomes(&output.stdout);
+    assert_eq!(outcomes["SSH-001"], "fail");
+    assert_eq!(outcomes["NIX-001"], "fail");
+    assert_eq!(outcomes["FW-002"], "fail");
+    assert_eq!(outcomes["AUDIT-001"], "error");
+    assert_eq!(outcomes["KERNEL-003"], "error");
+    assert_eq!(outcomes["SSH-002"], "pass");
+    assert!(json_message(&output.stdout, "KERNEL-003").contains("synthetic evaluation failure"));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn fail_on_critical_still_fails_for_a_critical_rule() {
+    let dir = copy_flake("fake-flake", "weak_fail_on_critical");
+    let output = run_host(&dir, "weak", &["--fail-on", "critical"]);
+
+    // SSH-001 is critical and fails, so the exit code stays 1.
+    assert_eq!(output.status.code(), Some(1), "{}", stderr_text(&output));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn ssh_rules_are_not_applicable_when_sshd_is_off() {
+    let dir = copy_flake("fake-flake", "nossh_json");
+    let output = run_host(&dir, "nossh", &["--format", "json"]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_text(&output));
+    let outcomes = json_outcomes(&output.stdout);
+    for id in ["SSH-001", "SSH-002", "SSH-003", "SSH-004", "SSH-005"] {
+        assert_eq!(outcomes[id], "not_applicable", "{id}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn empty_host_cannot_be_checked_and_exits_three() {
+    let dir = copy_flake("fake-flake", "empty_json");
+    let output = run_host(&dir, "empty", &["--format", "json"]);
+
+    assert_eq!(output.status.code(), Some(3), "{}", stderr_text(&output));
+    let outcomes = json_outcomes(&output.stdout);
+    assert_eq!(outcomes.len(), 16);
+    for (id, outcome) in &outcomes {
+        assert_eq!(outcome, "error", "{id}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn missing_host_option_lists_the_hosts_and_exits_two() {
+    let dir = copy_flake("fake-flake", "no_host");
+    let output = run(&["--flake", dir.to_str().unwrap()]);
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = stderr_text(&output);
+    assert!(stderr.contains("hardened"), "{stderr}");
+    assert!(stderr.contains("weak"), "{stderr}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn unknown_host_exits_two() {
+    let dir = copy_flake("fake-flake", "unknown_host");
+    let output = run_host(&dir, "doesnotexist", &[]);
+
+    assert_eq!(output.status.code(), Some(2));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn flake_reference_with_a_hash_is_rejected() {
+    let output = run(&["--flake", "/some/dir#hardened", "--host", "hardened"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr_text(&output).contains('#'));
+}
+
+#[test]
+fn audit_does_not_write_a_lock_file() {
+    let dir = copy_flake("fake-flake", "no_lock_file");
+    let output = run_host(&dir, "hardened", &[]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_text(&output));
+    assert!(!dir.join("flake.lock").exists());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+#[ignore = "evaluates real nixpkgs; needs network, run with --ignored"]
+fn stock_nixos_host_has_no_unreadable_options() {
+    let dir = copy_flake("nixos-flake", "stock_nixos");
+    let output = run_host(&dir, "stock", &["--format", "json"]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr_text(&output));
+    let outcomes = json_outcomes(&output.stdout);
+    assert_eq!(outcomes["SSH-001"], "pass");
+    assert_eq!(outcomes["SSH-002"], "fail");
+    assert_eq!(outcomes["SSH-003"], "fail");
+    assert_eq!(outcomes["FW-001"], "pass");
+    assert_eq!(outcomes["KERNEL-001"], "pass");
+    assert_eq!(outcomes["AUDIT-001"], "fail");
+    // An "error" here means an option was renamed or removed in nixpkgs.
+    for (id, outcome) in &outcomes {
+        assert_ne!(outcome, "error", "{id}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}

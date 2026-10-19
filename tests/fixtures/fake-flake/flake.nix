@@ -1,0 +1,71 @@
+# Test fixture for tests/cli.rs. Not a real NixOS system: each `config` below
+# is a plain attribute set standing in for an evaluated NixOS configuration,
+# which is all `nix eval .#.nixosConfigurations.<host>.config.<path>` needs.
+# That is why there are no inputs: no nixpkgs, no network, no flake.lock, and
+# an evaluation takes milliseconds.
+{
+  outputs = { self }:
+    let
+      # A configuration where every flakeaudit rule passes. The arguments
+      # are the few settings the other hosts change.
+      config =
+        { permitRootLogin ? "no"
+        , sshEnable ? true
+        , trustedUsers ? [ "root" ]
+        , tcpPorts ? [ 22 ]
+        }: {
+          services.openssh.enable = sshEnable;
+          services.openssh.settings = {
+            PermitRootLogin = permitRootLogin;
+            PasswordAuthentication = false;
+            KbdInteractiveAuthentication = false;
+            X11Forwarding = false;
+          };
+          services.fail2ban.enable = true;
+          networking.firewall = {
+            enable = true;
+            allowedTCPPorts = tcpPorts;
+            allowPing = false;
+          };
+          security.sudo = {
+            enable = true;
+            wheelNeedsPassword = true;
+            execWheelOnly = true;
+          };
+          users.mutableUsers = false;
+          nix.settings.trusted-users = trustedUsers;
+          boot.kernel.sysctl = {
+            "kernel.kptr_restrict" = 2;
+            "kernel.dmesg_restrict" = 1;
+          };
+          security.protectKernelImage = true;
+          security.auditd.enable = true;
+        };
+
+      # Three rules fail here: SSH-001 (root login), NIX-001 (@wheel is
+      # trusted) and FW-002 (Redis port open). KERNEL-003 fails to evaluate
+      # and AUDIT-001 has no option at all, so those two are errors.
+      weakBase = config {
+        permitRootLogin = "yes";
+        trustedUsers = [ "root" "@wheel" ];
+        tcpPorts = [ 22 6379 ];
+      };
+      weak = weakBase // {
+        # Replace the whole `security` set: no auditd attribute.
+        security = {
+          sudo = weakBase.security.sudo;
+          protectKernelImage = throw "synthetic evaluation failure";
+        };
+      };
+    in
+    {
+      nixosConfigurations = {
+        hardened.config = config { };
+        weak.config = weak;
+        # sshd is off, so the SSH rules do not apply.
+        nossh.config = config { sshEnable = false; };
+        # Nothing is defined at all.
+        empty.config = { };
+      };
+    };
+}
