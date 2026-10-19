@@ -1,0 +1,240 @@
+//! Command-line interface: arguments, the audit run, and the exit code.
+//!
+//! Exit codes, so that CI can tell the cases apart:
+//! - 0: nothing at or above `--fail-on` failed or could not be checked.
+//! - 1: at least one rule at or above `--fail-on` failed.
+//! - 2: the audit could not run: bad arguments, Nix missing, unknown host.
+//! - 3: nothing failed, but a rule at or above `--fail-on` could not be
+//!   checked. An unreadable setting is never treated as a pass.
+
+use std::io::{self, Write};
+
+use anyhow::{bail, Context, Result};
+use clap::{Parser, ValueEnum};
+
+use crate::loader::{list_hosts, Loader};
+use crate::model::{Finding, Outcome, Severity};
+use crate::report::{render_json, render_markdown, render_terminal, Report};
+use crate::rules::all_rules;
+use crate::runner::audit;
+
+pub const EXIT_OK: u8 = 0;
+pub const EXIT_FAILED: u8 = 1;
+pub const EXIT_USAGE: u8 = 2;
+pub const EXIT_UNCHECKED: u8 = 3;
+
+/// Read-only security audit of the NixOS configurations in a flake.
+///
+/// flakeaudit evaluates options of one host with `nix eval` and checks them
+/// against a fixed set of rules. It never changes the configuration and
+/// never inspects a running system.
+#[derive(Debug, Parser)]
+#[command(name = "flakeaudit", version)]
+pub struct Args {
+    /// Flake to audit: a path such as `.` or `/etc/nixos`, or a flake
+    /// reference such as `github:owner/repo`.
+    #[arg(long, default_value = ".")]
+    pub flake: String,
+
+    /// Host to audit, a name under `nixosConfigurations`. Without it, the
+    /// hosts of the flake are listed.
+    #[arg(long)]
+    pub host: Option<String>,
+
+    /// Report format.
+    #[arg(long, value_enum, default_value_t = Format::Terminal)]
+    pub format: Format,
+
+    /// Lowest severity that makes the exit code nonzero: low, medium, high
+    /// or critical.
+    #[arg(long, value_name = "SEVERITY", default_value = "low", value_parser = parse_severity)]
+    pub fail_on: Severity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Format {
+    Terminal,
+    Json,
+    Markdown,
+}
+
+/// Parses `--fail-on`. The error text is shown by clap.
+fn parse_severity(text: &str) -> Result<Severity, String> {
+    match Severity::from_name(text) {
+        Some(severity) => Ok(severity),
+        None => Err("expected low, medium, high or critical".to_string()),
+    }
+}
+
+/// Runs the audit described by `args`, writes the report to standard output
+/// and returns the exit code. An `Err` means the audit could not run.
+pub fn run(args: &Args) -> Result<u8> {
+    let hosts = list_hosts(&args.flake)
+        .with_context(|| format!("could not list the hosts of flake {:?}", args.flake))?;
+
+    let Some(host) = &args.host else {
+        // Host names come from the flake, so print them with {:?}: that
+        // escapes control characters instead of sending them to the terminal.
+        eprintln!(
+            "flakeaudit: choose a host with --host. Hosts in {:?}: {:?}",
+            args.flake, hosts
+        );
+        return Ok(EXIT_USAGE);
+    };
+    if !hosts.contains(host) {
+        bail!(
+            "flake {:?} has no host {:?}; its hosts are {:?}",
+            args.flake,
+            host,
+            hosts
+        );
+    }
+
+    let loader = Loader::new(&args.flake, host)?;
+    // Progress goes to standard error so it never mixes with a JSON report.
+    eprintln!("flakeaudit: auditing host {host:?}, one `nix eval` per option...");
+    let findings = audit(&loader, &all_rules());
+    let code = exit_code(&findings, args.fail_on);
+
+    let report = Report {
+        flake: args.flake.clone(),
+        host: host.clone(),
+        findings,
+    };
+    let text = match args.format {
+        Format::Terminal => render_terminal(&report),
+        Format::Json => render_json(&report),
+        Format::Markdown => render_markdown(&report),
+    };
+    // write_all instead of print!: print! panics when the reader has gone
+    // away (for example `flakeaudit ... | head -1`), this returns an error.
+    io::stdout()
+        .write_all(text.as_bytes())
+        .context("could not write the report")?;
+
+    Ok(code)
+}
+
+/// Picks the exit code for a finished audit. See the module documentation.
+pub fn exit_code(findings: &[Finding], fail_on: Severity) -> u8 {
+    let mut failed = false;
+    let mut unchecked = false;
+    for finding in findings {
+        if finding.rule.severity < fail_on {
+            continue;
+        }
+        match finding.outcome {
+            Outcome::Fail(_) => failed = true,
+            Outcome::Error(_) => unchecked = true,
+            Outcome::Pass | Outcome::NotApplicable(_) => {}
+        }
+    }
+    if failed {
+        EXIT_FAILED
+    } else if unchecked {
+        EXIT_UNCHECKED
+    } else {
+        EXIT_OK
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Rule;
+    use serde_json::Value;
+
+    fn unused_check(_value: &Value) -> Outcome {
+        Outcome::Pass
+    }
+
+    fn finding(severity: Severity, outcome: Outcome) -> Finding {
+        Finding {
+            rule: Rule {
+                id: "EX-001".to_string(),
+                title: "Example".to_string(),
+                option_path: "example".to_string(),
+                applies_if: None,
+                severity,
+                rationale: "Example.".to_string(),
+                fix: "example = true;".to_string(),
+                check: unused_check,
+            },
+            outcome,
+        }
+    }
+
+    fn fail() -> Outcome {
+        Outcome::Fail("x".to_string())
+    }
+
+    fn error() -> Outcome {
+        Outcome::Error("x".to_string())
+    }
+
+    #[test]
+    fn clean_audit_exits_zero() {
+        let findings = vec![
+            finding(Severity::Critical, Outcome::Pass),
+            finding(Severity::High, Outcome::NotApplicable("x".to_string())),
+        ];
+        assert_eq!(exit_code(&findings, Severity::Low), EXIT_OK);
+        assert_eq!(exit_code(&[], Severity::Low), EXIT_OK);
+    }
+
+    #[test]
+    fn failure_at_or_above_the_threshold_exits_one() {
+        let findings = vec![finding(Severity::High, fail())];
+        assert_eq!(exit_code(&findings, Severity::Low), EXIT_FAILED);
+        assert_eq!(exit_code(&findings, Severity::High), EXIT_FAILED);
+        assert_eq!(exit_code(&findings, Severity::Critical), EXIT_OK);
+    }
+
+    #[test]
+    fn unchecked_rule_exits_three_unless_something_failed() {
+        let only_error = vec![finding(Severity::Medium, error())];
+        assert_eq!(exit_code(&only_error, Severity::Low), EXIT_UNCHECKED);
+        assert_eq!(exit_code(&only_error, Severity::High), EXIT_OK);
+
+        let both = vec![
+            finding(Severity::Medium, error()),
+            finding(Severity::Low, fail()),
+        ];
+        assert_eq!(exit_code(&both, Severity::Low), EXIT_FAILED);
+    }
+
+    #[test]
+    fn parses_defaults() {
+        let args = Args::try_parse_from(["flakeaudit"]).unwrap();
+        assert_eq!(args.flake, ".");
+        assert_eq!(args.host, None);
+        assert_eq!(args.format, Format::Terminal);
+        assert_eq!(args.fail_on, Severity::Low);
+    }
+
+    #[test]
+    fn parses_every_option() {
+        let args = Args::try_parse_from([
+            "flakeaudit",
+            "--flake",
+            "/etc/nixos",
+            "--host",
+            "web01",
+            "--format",
+            "json",
+            "--fail-on",
+            "high",
+        ])
+        .unwrap();
+        assert_eq!(args.flake, "/etc/nixos");
+        assert_eq!(args.host.as_deref(), Some("web01"));
+        assert_eq!(args.format, Format::Json);
+        assert_eq!(args.fail_on, Severity::High);
+    }
+
+    #[test]
+    fn rejects_unknown_values() {
+        assert!(Args::try_parse_from(["flakeaudit", "--fail-on", "severe"]).is_err());
+        assert!(Args::try_parse_from(["flakeaudit", "--format", "html"]).is_err());
+    }
+}

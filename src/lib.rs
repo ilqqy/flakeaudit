@@ -4,6 +4,7 @@
 //! It never parses `.nix` source, never changes configuration, and never
 //! inspects a running system.
 
+pub mod cli;
 pub mod loader;
 pub mod model;
 pub mod report;

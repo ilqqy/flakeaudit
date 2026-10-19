@@ -29,6 +29,18 @@ impl Severity {
             Severity::Critical => "critical",
         }
     }
+
+    /// The inverse of [`Severity::as_str`]: `"high"` gives `Some(High)`.
+    /// Any other text gives `None`.
+    pub fn from_name(name: &str) -> Option<Severity> {
+        match name {
+            "low" => Some(Severity::Low),
+            "medium" => Some(Severity::Medium),
+            "high" => Some(Severity::High),
+            "critical" => Some(Severity::Critical),
+            _ => None,
+        }
+    }
 }
 
 /// Result of checking one rule against one host's evaluated configuration.
@@ -108,6 +120,20 @@ mod tests {
         assert_eq!(Severity::Medium.as_str(), "medium");
         assert_eq!(Severity::High.as_str(), "high");
         assert_eq!(Severity::Critical.as_str(), "critical");
+    }
+
+    #[test]
+    fn severity_names_round_trip() {
+        for severity in [
+            Severity::Low,
+            Severity::Medium,
+            Severity::High,
+            Severity::Critical,
+        ] {
+            assert_eq!(Severity::from_name(severity.as_str()), Some(severity));
+        }
+        assert_eq!(Severity::from_name("High"), None);
+        assert_eq!(Severity::from_name(""), None);
     }
 
     fn fails_unless_true(value: &Value) -> Outcome {
