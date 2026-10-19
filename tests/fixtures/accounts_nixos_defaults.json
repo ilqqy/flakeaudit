@@ -1,0 +1,16 @@
+{
+  "description": "Synthetic host with the verified NixOS defaults for sudo, users and the Nix daemon.",
+  "options": {
+    "security.sudo.enable": true,
+    "security.sudo.wheelNeedsPassword": true,
+    "security.sudo.execWheelOnly": false,
+    "users.mutableUsers": true,
+    "nix.settings.trusted-users": ["root"]
+  },
+  "expected": {
+    "SUDO-001": "pass",
+    "SUDO-002": "fail",
+    "USERS-001": "fail",
+    "NIX-001": "pass"
+  }
+}

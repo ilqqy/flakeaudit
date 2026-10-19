@@ -1,0 +1,23 @@
+{
+  "description": "Weakened host: kptr_restrict 0, dmesg_restrict 0, protectKernelImage off.",
+  "options": {
+    "boot.kernel.sysctl": {
+      "fs.inotify.max_user_instances": 524288,
+      "fs.inotify.max_user_watches": 524288,
+      "kernel.dmesg_restrict": 0,
+      "kernel.kptr_restrict": 0,
+      "kernel.pid_max": 4194304,
+      "kernel.poweroff_cmd": "/nix/store/00000000000000000000000000000000-systemd/sbin/poweroff",
+      "kernel.printk": 4,
+      "net.core.rmem_max": null,
+      "net.ipv4.ping_group_range": "0 2147483647",
+      "vm.max_map_count": 1048576
+    },
+    "security.protectKernelImage": false
+  },
+  "expected": {
+    "KERNEL-001": "fail",
+    "KERNEL-002": "fail",
+    "KERNEL-003": "fail"
+  }
+}

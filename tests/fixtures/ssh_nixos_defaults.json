@@ -1,0 +1,18 @@
+{
+  "description": "Synthetic host: sshd enabled with every option at its NixOS default.",
+  "options": {
+    "services.openssh.enable": true,
+    "services.openssh.settings.PermitRootLogin": "prohibit-password",
+    "services.openssh.settings.PasswordAuthentication": true,
+    "services.openssh.settings.KbdInteractiveAuthentication": true,
+    "services.openssh.settings.X11Forwarding": false,
+    "services.fail2ban.enable": false
+  },
+  "expected": {
+    "SSH-001": "pass",
+    "SSH-002": "fail",
+    "SSH-003": "fail",
+    "SSH-004": "pass",
+    "SSH-005": "fail"
+  }
+}

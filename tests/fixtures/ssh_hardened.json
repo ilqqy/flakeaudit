@@ -1,0 +1,18 @@
+{
+  "description": "Synthetic host: sshd enabled and hardened, every SSH rule passes.",
+  "options": {
+    "services.openssh.enable": true,
+    "services.openssh.settings.PermitRootLogin": "no",
+    "services.openssh.settings.PasswordAuthentication": false,
+    "services.openssh.settings.KbdInteractiveAuthentication": false,
+    "services.openssh.settings.X11Forwarding": false,
+    "services.fail2ban.enable": true
+  },
+  "expected": {
+    "SSH-001": "pass",
+    "SSH-002": "pass",
+    "SSH-003": "pass",
+    "SSH-004": "pass",
+    "SSH-005": "pass"
+  }
+}

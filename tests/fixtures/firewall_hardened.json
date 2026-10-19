@@ -1,0 +1,13 @@
+{
+  "description": "Synthetic host: firewall enabled, only harmless ports open, ping off.",
+  "options": {
+    "networking.firewall.enable": true,
+    "networking.firewall.allowedTCPPorts": [22, 443],
+    "networking.firewall.allowPing": false
+  },
+  "expected": {
+    "FW-001": "pass",
+    "FW-002": "pass",
+    "FW-003": "pass"
+  }
+}

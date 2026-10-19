@@ -1,0 +1,22 @@
+{
+  "description": "Stock NixOS host: kptr_restrict 1 by default, dmesg_restrict unset, protectKernelImage off.",
+  "options": {
+    "boot.kernel.sysctl": {
+      "fs.inotify.max_user_instances": 524288,
+      "fs.inotify.max_user_watches": 524288,
+      "kernel.kptr_restrict": 1,
+      "kernel.pid_max": 4194304,
+      "kernel.poweroff_cmd": "/nix/store/00000000000000000000000000000000-systemd/sbin/poweroff",
+      "kernel.printk": 4,
+      "net.core.rmem_max": null,
+      "net.ipv4.ping_group_range": "0 2147483647",
+      "vm.max_map_count": 1048576
+    },
+    "security.protectKernelImage": false
+  },
+  "expected": {
+    "KERNEL-001": "pass",
+    "KERNEL-002": "pass",
+    "KERNEL-003": "fail"
+  }
+}

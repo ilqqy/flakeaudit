@@ -1,0 +1,11 @@
+{
+  "description": "Synthetic host: allowedTCPPorts holds a string, which is not a port number.",
+  "options": {
+    "networking.firewall.enable": true,
+    "networking.firewall.allowedTCPPorts": [22, "http"],
+    "networking.firewall.allowPing": false
+  },
+  "expected": {
+    "FW-002": "error"
+  }
+}

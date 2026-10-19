@@ -1,0 +1,16 @@
+{
+  "description": "Synthetic host whose account options have the wrong JSON type; every check must report an error, never a pass.",
+  "options": {
+    "security.sudo.enable": true,
+    "security.sudo.wheelNeedsPassword": "yes",
+    "security.sudo.execWheelOnly": null,
+    "users.mutableUsers": 1,
+    "nix.settings.trusted-users": "root"
+  },
+  "expected": {
+    "SUDO-001": "error",
+    "SUDO-002": "error",
+    "USERS-001": "error",
+    "NIX-001": "error"
+  }
+}

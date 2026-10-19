@@ -174,7 +174,7 @@ fn validate_host(host: &str) -> Result<(), LoadError> {
 
 /// Checks an option path such as `services.openssh.settings.PermitRootLogin`:
 /// one or more names separated by single dots.
-fn validate_option_path(path: &str) -> Result<(), LoadError> {
+pub(crate) fn validate_option_path(path: &str) -> Result<(), LoadError> {
     for part in path.split('.') {
         if part.is_empty() || !part.chars().all(is_name_char) {
             return Err(LoadError::InvalidInput(format!(

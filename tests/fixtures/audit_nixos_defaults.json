@@ -1,0 +1,9 @@
+{
+  "description": "Stock NixOS host: the audit daemon is off by default.",
+  "options": {
+    "security.auditd.enable": false
+  },
+  "expected": {
+    "AUDIT-001": "fail"
+  }
+}

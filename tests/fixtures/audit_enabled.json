@@ -1,0 +1,9 @@
+{
+  "description": "Host with the audit daemon enabled.",
+  "options": {
+    "security.auditd.enable": true
+  },
+  "expected": {
+    "AUDIT-001": "pass"
+  }
+}

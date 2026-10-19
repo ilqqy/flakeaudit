@@ -1,0 +1,244 @@
+//! Firewall rules.
+
+use serde_json::Value;
+
+use super::{check_bool, wrong_type};
+use crate::model::{Outcome, Rule, Severity};
+
+const FIREWALL_ENABLED: &str = "networking.firewall.enable";
+
+/// TCP ports that should not be open on every interface: services that are
+/// often unauthenticated or unencrypted by default, or that internet-wide
+/// scanners look for. Each entry is (port, service name for the report).
+const RISKY_TCP_PORTS: &[(u64, &str)] = &[
+    (21, "FTP"),
+    (23, "Telnet"),
+    (111, "rpcbind"),
+    (135, "Microsoft RPC"),
+    (139, "NetBIOS"),
+    (445, "SMB"),
+    (2049, "NFS"),
+    (2375, "Docker API without TLS"),
+    (3306, "MySQL"),
+    (3389, "RDP"),
+    (5432, "PostgreSQL"),
+    (5900, "VNC"),
+    (6379, "Redis"),
+    (9200, "Elasticsearch"),
+    (11211, "memcached"),
+    (27017, "MongoDB"),
+];
+
+pub fn rules() -> Vec<Rule> {
+    vec![
+        Rule {
+            id: "FW-001".to_string(),
+            title: "The firewall is enabled".to_string(),
+            option_path: FIREWALL_ENABLED.to_string(),
+            applies_if: None,
+            severity: Severity::High,
+            rationale: "With the firewall off, every service that listens on a network \
+                        interface is reachable from the network, including services that were \
+                        only meant to be used locally. NixOS enables the firewall by default, \
+                        so this usually means it was turned off on purpose."
+                .to_string(),
+            fix: "networking.firewall.enable = true;".to_string(),
+            check: check_firewall_enabled,
+        },
+        Rule {
+            id: "FW-002".to_string(),
+            title: "No risky service ports are open on all interfaces".to_string(),
+            option_path: "networking.firewall.allowedTCPPorts".to_string(),
+            applies_if: Some(FIREWALL_ENABLED.to_string()),
+            severity: Severity::High,
+            rationale: "These ports belong to services that are often unauthenticated or \
+                        unencrypted by default, or that internet-wide scanners look for: \
+                        databases, file sharing, remote desktops, Telnet and the Docker API. \
+                        A port in allowedTCPPorts is open on every interface, so anyone who \
+                        can reach the host can reach the service."
+                .to_string(),
+            fix: "# Remove the port from networking.firewall.allowedTCPPorts and open it\n\
+                  # only on the interface that needs it, for example a VPN:\n\
+                  networking.firewall.interfaces.\"wg0\".allowedTCPPorts = [ 5432 ];"
+                .to_string(),
+            check: check_risky_tcp_ports,
+        },
+        Rule {
+            id: "FW-003".to_string(),
+            title: "The host does not answer ping".to_string(),
+            option_path: "networking.firewall.allowPing".to_string(),
+            applies_if: Some(FIREWALL_ENABLED.to_string()),
+            severity: Severity::Low,
+            rationale: "Answering ping confirms to simple network sweeps that the host is up. \
+                        Turning it off hides the host from ping scans, not from port scans, \
+                        and makes network troubleshooting harder, so this rule is low."
+                .to_string(),
+            fix: "networking.firewall.allowPing = false;".to_string(),
+            check: check_allow_ping,
+        },
+    ]
+}
+
+fn check_firewall_enabled(value: &Value) -> Outcome {
+    check_bool("networking.firewall.enable", value, true)
+}
+
+/// FW-002. `value` must be a JSON array of non-negative integers.
+/// - Passes when no element is in `RISKY_TCP_PORTS`.
+/// - Fails when some are, listing each risky port once, in the order of
+///   `RISKY_TCP_PORTS`, as `port (service)` joined by `, `, for example
+///   `risky ports open: 3306 (MySQL), 6379 (Redis)`.
+/// - Not an array: `wrong_type("allowedTCPPorts", "a list of port numbers", value)`.
+/// - An element that is not a non-negative integer: an error naming that element.
+fn check_risky_tcp_ports(value: &Value) -> Outcome {
+    let Some(elements) = value.as_array() else {
+        return wrong_type("allowedTCPPorts", "a list of port numbers", value);
+    };
+
+    let mut open_ports = Vec::new();
+    for element in elements {
+        match element.as_u64() {
+            Some(port) => open_ports.push(port),
+            None => {
+                return Outcome::Error(format!(
+                    "allowedTCPPorts contains a non-port value {element}"
+                ));
+            }
+        }
+    }
+
+    let mut found = Vec::new();
+    for (port, service) in RISKY_TCP_PORTS {
+        if open_ports.contains(port) {
+            found.push(format!("{port} ({service})"));
+        }
+    }
+
+    if found.is_empty() {
+        Outcome::Pass
+    } else {
+        Outcome::Fail(format!("risky ports open: {}", found.join(", ")))
+    }
+}
+
+fn check_allow_ping(value: &Value) -> Outcome {
+    check_bool("allowPing", value, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn firewall_enabled() {
+        assert_eq!(check_firewall_enabled(&json!(true)), Outcome::Pass);
+        assert_eq!(
+            check_firewall_enabled(&json!(false)),
+            Outcome::Fail("networking.firewall.enable is false".to_string())
+        );
+        assert_eq!(
+            check_firewall_enabled(&json!("true")),
+            Outcome::Error(
+                "networking.firewall.enable: expected a boolean, got \"true\"".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn allow_ping() {
+        assert_eq!(check_allow_ping(&json!(false)), Outcome::Pass);
+        assert_eq!(
+            check_allow_ping(&json!(true)),
+            Outcome::Fail("allowPing is true".to_string())
+        );
+        assert!(matches!(check_allow_ping(&json!(null)), Outcome::Error(_)));
+    }
+
+    #[test]
+    fn no_ports_or_harmless_ports_pass() {
+        assert_eq!(check_risky_tcp_ports(&json!([])), Outcome::Pass);
+        assert_eq!(
+            check_risky_tcp_ports(&json!([22, 80, 443, 8080])),
+            Outcome::Pass
+        );
+    }
+
+    #[test]
+    fn one_risky_port_fails_with_its_service() {
+        assert_eq!(
+            check_risky_tcp_ports(&json!([22, 3306])),
+            Outcome::Fail("risky ports open: 3306 (MySQL)".to_string())
+        );
+    }
+
+    #[test]
+    fn risky_ports_are_listed_in_table_order_not_input_order() {
+        assert_eq!(
+            check_risky_tcp_ports(&json!([6379, 22, 3306])),
+            Outcome::Fail("risky ports open: 3306 (MySQL), 6379 (Redis)".to_string())
+        );
+    }
+
+    #[test]
+    fn a_duplicated_risky_port_is_listed_once() {
+        assert_eq!(
+            check_risky_tcp_ports(&json!([6379, 6379])),
+            Outcome::Fail("risky ports open: 6379 (Redis)".to_string())
+        );
+    }
+
+    #[test]
+    fn every_risky_port_in_the_table_is_detected() {
+        for (port, service) in RISKY_TCP_PORTS {
+            assert_eq!(
+                check_risky_tcp_ports(&json!([port])),
+                Outcome::Fail(format!("risky ports open: {port} ({service})"))
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_that_is_not_a_list_is_an_error() {
+        assert_eq!(
+            check_risky_tcp_ports(&json!(22)),
+            Outcome::Error("allowedTCPPorts: expected a list of port numbers, got 22".to_string())
+        );
+        assert_eq!(
+            check_risky_tcp_ports(&json!(null)),
+            Outcome::Error(
+                "allowedTCPPorts: expected a list of port numbers, got null".to_string()
+            )
+        );
+        assert!(matches!(
+            check_risky_tcp_ports(&json!({"port": 22})),
+            Outcome::Error(_)
+        ));
+    }
+
+    #[test]
+    fn an_element_that_is_not_a_port_is_an_error() {
+        let bad_elements = [
+            (json!("22"), "\"22\""),
+            (json!(-1), "-1"),
+            (json!(22.5), "22.5"),
+            (json!(null), "null"),
+            (json!(true), "true"),
+            (json!([22]), "[22]"),
+        ];
+        for (element, shown) in bad_elements {
+            assert_eq!(
+                check_risky_tcp_ports(&json!([element])),
+                Outcome::Error(format!("allowedTCPPorts contains a non-port value {shown}"))
+            );
+        }
+    }
+
+    #[test]
+    fn a_bad_element_is_an_error_even_next_to_a_risky_port() {
+        assert_eq!(
+            check_risky_tcp_ports(&json!([3306, "x"])),
+            Outcome::Error("allowedTCPPorts contains a non-port value \"x\"".to_string())
+        );
+    }
+}

@@ -1,0 +1,16 @@
+{
+  "description": "Synthetic insecure host: passwordless wheel sudo, sudo open to all users, mutable users, wheel and alice trusted by the Nix daemon.",
+  "options": {
+    "security.sudo.enable": true,
+    "security.sudo.wheelNeedsPassword": false,
+    "security.sudo.execWheelOnly": false,
+    "users.mutableUsers": true,
+    "nix.settings.trusted-users": ["root", "@wheel", "alice"]
+  },
+  "expected": {
+    "SUDO-001": "fail",
+    "SUDO-002": "fail",
+    "USERS-001": "fail",
+    "NIX-001": "fail"
+  }
+}

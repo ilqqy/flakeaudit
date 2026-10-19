@@ -1,0 +1,16 @@
+{
+  "description": "Synthetic hardened host: password required for sudo, sudo limited to wheel, immutable users, empty trusted-users list.",
+  "options": {
+    "security.sudo.enable": true,
+    "security.sudo.wheelNeedsPassword": true,
+    "security.sudo.execWheelOnly": true,
+    "users.mutableUsers": false,
+    "nix.settings.trusted-users": []
+  },
+  "expected": {
+    "SUDO-001": "pass",
+    "SUDO-002": "pass",
+    "USERS-001": "pass",
+    "NIX-001": "pass"
+  }
+}
