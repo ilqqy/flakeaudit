@@ -1,0 +1,17 @@
+[package]
+name = "flakeaudit"
+version = "0.1.0"
+edition = "2021"
+description = "Read-only security audit of the evaluated NixOS configurations in a flake"
+
+[dependencies]
+serde_json = "1.0.154"
+
+# Project rules enforced by the compiler instead of by code review.
+# Tests may still unwrap/expect (see clippy.toml).
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

@@ -1,0 +1,3 @@
+# unwrap()/expect() are denied in Cargo.toml [lints], except inside tests.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

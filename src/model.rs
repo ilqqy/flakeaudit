@@ -1,0 +1,140 @@
+//! Core types shared by every module: severities, outcomes, rules and findings.
+//!
+//! A rule is plain data. It names the NixOS option it reads and carries an
+//! ordinary function that turns the evaluated JSON value of that option into
+//! an [`Outcome`]. The runner does all I/O; check functions never do.
+
+use serde_json::Value;
+
+/// How serious a failed rule is.
+///
+/// Variants are declared from least to most severe on purpose: the derived
+/// `PartialOrd`/`Ord` compare enum variants in declaration order, so
+/// `Severity::Low < Severity::Critical`. `--fail-on` depends on that order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+impl Severity {
+    /// Lowercase name used in reports and on the command line.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Severity::Low => "low",
+            Severity::Medium => "medium",
+            Severity::High => "high",
+            Severity::Critical => "critical",
+        }
+    }
+}
+
+/// Result of checking one rule against one host's evaluated configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// The configuration satisfies the rule.
+    Pass,
+    /// The configuration violates the rule. The text states what was found,
+    /// for example `PermitRootLogin is "yes"`.
+    Fail(String),
+    /// The rule does not apply to this host, for example SSH rules when sshd
+    /// is disabled. The text states why.
+    NotApplicable(String),
+    /// The rule could not be checked: the option does not exist, evaluation
+    /// failed, or the value had an unexpected type. The text states what went
+    /// wrong. An error is never a pass: we cannot vouch for a setting we could
+    /// not read.
+    Error(String),
+}
+
+/// One security check, as plain data.
+///
+/// The runner evaluates `option_path` for a host and calls `check` with the
+/// resulting JSON value. If `applies_if` is set, the runner evaluates that
+/// option first and reports [`Outcome::NotApplicable`] when it is `false`.
+#[derive(Debug, Clone)]
+pub struct Rule {
+    /// Stable identifier shown in reports, for example `SSH-001`.
+    pub id: String,
+    /// One-line summary.
+    pub title: String,
+    /// Option to evaluate, relative to `config`, for example
+    /// `services.openssh.settings.PermitRootLogin`.
+    pub option_path: String,
+    /// Boolean option that must be `true` for this rule to apply, for example
+    /// `services.openssh.enable`. `None` means the rule always applies.
+    ///
+    /// This is a separate field instead of pointing `option_path` at a parent
+    /// attrset such as `services.openssh`: evaluating a whole attrset to JSON
+    /// forces every option in it, and a single removed option (which throws
+    /// when read) makes the entire evaluation fail.
+    pub applies_if: Option<String>,
+    /// How serious a failure of this rule is.
+    pub severity: Severity,
+    /// Why the setting matters, in a sentence or two.
+    pub rationale: String,
+    /// Nix snippet that fixes a failure.
+    pub fix: String,
+    /// Turns the evaluated value of `option_path` into an outcome. A plain
+    /// function pointer: no captured state, no I/O.
+    pub check: fn(&Value) -> Outcome,
+}
+
+/// The result of running one rule against one host. Reporters consume these.
+#[derive(Debug, Clone)]
+pub struct Finding {
+    /// A copy of the rule, not a reference, so a finding owns all of its data
+    /// and the struct needs no lifetime parameter.
+    pub rule: Rule,
+    pub outcome: Outcome,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn severities_order_from_low_to_critical() {
+        assert!(Severity::Low < Severity::Medium);
+        assert!(Severity::Medium < Severity::High);
+        assert!(Severity::High < Severity::Critical);
+    }
+
+    #[test]
+    fn severity_names_are_lowercase() {
+        assert_eq!(Severity::Low.as_str(), "low");
+        assert_eq!(Severity::Medium.as_str(), "medium");
+        assert_eq!(Severity::High.as_str(), "high");
+        assert_eq!(Severity::Critical.as_str(), "critical");
+    }
+
+    fn fails_unless_true(value: &Value) -> Outcome {
+        if value.as_bool() == Some(true) {
+            Outcome::Pass
+        } else {
+            Outcome::Fail(format!("value is {value}"))
+        }
+    }
+
+    #[test]
+    fn a_rule_carries_its_check_as_a_plain_function() {
+        let rule = Rule {
+            id: "TEST-001".to_string(),
+            title: "Example".to_string(),
+            option_path: "example.enable".to_string(),
+            applies_if: None,
+            severity: Severity::Low,
+            rationale: "Example rationale.".to_string(),
+            fix: "example.enable = true;".to_string(),
+            check: fails_unless_true,
+        };
+        // The parentheses matter: `rule.check(...)` would look for a method.
+        assert_eq!((rule.check)(&Value::Bool(true)), Outcome::Pass);
+        assert_eq!(
+            (rule.check)(&Value::Bool(false)),
+            Outcome::Fail("value is false".to_string())
+        );
+    }
+}
