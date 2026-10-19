@@ -1,0 +1,70 @@
+{
+  "findings": [
+    {
+      "applies_if": null,
+      "fix": "a = true;",
+      "id": "EX-001",
+      "message": null,
+      "option": "example.ex_001",
+      "outcome": "pass",
+      "rationale": "Why EX-001 matters.",
+      "severity": "low",
+      "title": "Low rule that passes"
+    },
+    {
+      "applies_if": null,
+      "fix": "# First remove the old setting.\nb = false;",
+      "id": "EX-002",
+      "message": "b is true",
+      "option": "example.ex_002",
+      "outcome": "fail",
+      "rationale": "Why EX-002 matters.",
+      "severity": "high",
+      "title": "High rule that fails"
+    },
+    {
+      "applies_if": null,
+      "fix": "c = 1;",
+      "id": "EX-003",
+      "message": "could not read example.ex_003: nix evaluation failed: value `x` is <b>bold</b> | [link](http://example.invalid) \u001b[31mred\u001b[0m\nsecond line",
+      "option": "example.ex_003",
+      "outcome": "error",
+      "rationale": "Why EX-003 matters.",
+      "severity": "medium",
+      "title": "Medium rule that errors"
+    },
+    {
+      "applies_if": "example.service.enable",
+      "fix": "x = 1;",
+      "id": "EX-004",
+      "message": "example.service.enable is false",
+      "option": "example.ex_004",
+      "outcome": "not_applicable",
+      "rationale": "Why EX-004 matters.",
+      "severity": "critical",
+      "title": "Applies only to a service"
+    },
+    {
+      "applies_if": null,
+      "fix": "e = \"no\";",
+      "id": "EX-005",
+      "message": "e is \"yes\"",
+      "option": "example.ex_005",
+      "outcome": "fail",
+      "rationale": "Why EX-005 matters.",
+      "severity": "critical",
+      "title": "Critical rule that fails"
+    }
+  ],
+  "flake": ".",
+  "host": "example-host",
+  "summary": {
+    "error": 1,
+    "fail": 2,
+    "not_applicable": 1,
+    "pass": 1,
+    "total": 5
+  },
+  "tool": "flakeaudit",
+  "version": "0.1.0"
+}

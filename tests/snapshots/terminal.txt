@@ -1,0 +1,16 @@
+flakeaudit report for host example-host (flake .)
+
+FAIL   critical  EX-005      Critical rule that fails
+       e is "yes"
+       fix: e = "no";
+FAIL   high      EX-002      High rule that fails
+       b is true
+       fix: # First remove the old setting.
+            b = false;
+ERROR  medium    EX-003      Medium rule that errors
+       could not read example.ex_003: nix evaluation failed: value `x` is <b>bold</b> | [link](http://example.invalid) \u{1b}[31mred\u{1b}[0m\nsecond line
+PASS   low       EX-001      Low rule that passes
+N/A    critical  EX-004      Applies only to a service
+       example.service.enable is false
+
+5 rules: 2 failed, 1 could not be checked, 1 passed, 1 not applicable

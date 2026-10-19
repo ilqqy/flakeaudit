@@ -1,0 +1,248 @@
+//! Reporters: turn findings into text for people (terminal, Markdown) or for
+//! programs (JSON).
+//!
+//! Every reporter is a function from `&Report` to `String`. Returning a
+//! string instead of printing keeps reporters free of I/O, so tests can
+//! compare their output with a stored snapshot.
+
+use std::cmp::Reverse;
+
+use crate::model::{Finding, Outcome};
+
+mod json;
+mod markdown;
+mod terminal;
+
+pub use json::render_json;
+pub use markdown::render_markdown;
+pub use terminal::render_terminal;
+
+/// Everything a reporter needs: what was audited and what was found.
+#[derive(Debug, Clone)]
+pub struct Report {
+    /// The flake reference as given on the command line, for example `.`.
+    pub flake: String,
+    /// The host under `nixosConfigurations`.
+    pub host: String,
+    /// One finding per rule, in rule order.
+    pub findings: Vec<Finding>,
+}
+
+/// How many findings had each outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Counts {
+    pub pass: usize,
+    pub fail: usize,
+    pub not_applicable: usize,
+    pub error: usize,
+}
+
+pub fn count(findings: &[Finding]) -> Counts {
+    let mut counts = Counts::default();
+    for finding in findings {
+        match finding.outcome {
+            Outcome::Pass => counts.pass += 1,
+            Outcome::Fail(_) => counts.fail += 1,
+            Outcome::NotApplicable(_) => counts.not_applicable += 1,
+            Outcome::Error(_) => counts.error += 1,
+        }
+    }
+    counts
+}
+
+/// Lowercase name of an outcome, used in JSON and as a sort key.
+pub fn outcome_name(outcome: &Outcome) -> &'static str {
+    match outcome {
+        Outcome::Pass => "pass",
+        Outcome::Fail(_) => "fail",
+        Outcome::NotApplicable(_) => "not_applicable",
+        Outcome::Error(_) => "error",
+    }
+}
+
+/// The text an outcome carries, if any.
+pub fn outcome_message(outcome: &Outcome) -> Option<&str> {
+    match outcome {
+        Outcome::Pass => None,
+        Outcome::Fail(message) | Outcome::NotApplicable(message) | Outcome::Error(message) => {
+            Some(message)
+        }
+    }
+}
+
+/// The order in which people read findings: failures first, most severe
+/// first; then errors; then passes; then rules that did not apply. Within
+/// each group the rule order is kept.
+pub fn display_order(findings: &[Finding]) -> Vec<&Finding> {
+    let mut ordered: Vec<&Finding> = Vec::new();
+    let mut failures: Vec<&Finding> = Vec::new();
+    for finding in findings {
+        if let Outcome::Fail(_) = finding.outcome {
+            failures.push(finding);
+        }
+    }
+    // Most severe first. `sort_by_key` is stable: equal severities keep their
+    // rule order. `Reverse` flips the comparison, so High sorts before Low.
+    failures.sort_by_key(|finding| Reverse(finding.rule.severity));
+    ordered.extend(failures);
+
+    for wanted in ["error", "pass", "not_applicable"] {
+        for finding in findings {
+            if outcome_name(&finding.outcome) == wanted {
+                ordered.push(finding);
+            }
+        }
+    }
+    ordered
+}
+
+/// The report that every reporter's snapshot test renders.
+///
+/// It covers every outcome and severity, a fix that spans several lines, and
+/// messages with hostile text. Messages can contain text from the audited
+/// flake (option values, Nix error messages), so reporters must not let it
+/// inject terminal escape sequences or Markdown/HTML.
+#[cfg(test)]
+pub(crate) fn sample_report() -> Report {
+    use crate::model::{Rule, Severity};
+    use serde_json::Value;
+
+    fn unused_check(_value: &Value) -> Outcome {
+        Outcome::Pass
+    }
+
+    fn sample_rule(id: &str, title: &str, severity: Severity, fix: &str) -> Rule {
+        Rule {
+            id: id.to_string(),
+            title: title.to_string(),
+            option_path: format!("example.{}", id.to_lowercase().replace('-', "_")),
+            applies_if: None,
+            severity,
+            rationale: format!("Why {id} matters."),
+            fix: fix.to_string(),
+            check: unused_check,
+        }
+    }
+
+    let mut applies = sample_rule(
+        "EX-004",
+        "Applies only to a service",
+        Severity::Critical,
+        "x = 1;",
+    );
+    applies.applies_if = Some("example.service.enable".to_string());
+
+    let findings = vec![
+        Finding {
+            rule: sample_rule("EX-001", "Low rule that passes", Severity::Low, "a = true;"),
+            outcome: Outcome::Pass,
+        },
+        Finding {
+            rule: sample_rule(
+                "EX-002",
+                "High rule that fails",
+                Severity::High,
+                "# First remove the old setting.\nb = false;",
+            ),
+            outcome: Outcome::Fail("b is true".to_string()),
+        },
+        Finding {
+            rule: sample_rule("EX-003", "Medium rule that errors", Severity::Medium, "c = 1;"),
+            outcome: Outcome::Error(
+                "could not read example.ex_003: nix evaluation failed: value `x` is <b>bold</b> | [link](http://example.invalid) \u{1b}[31mred\u{1b}[0m\nsecond line"
+                    .to_string(),
+            ),
+        },
+        Finding {
+            rule: applies,
+            outcome: Outcome::NotApplicable("example.service.enable is false".to_string()),
+        },
+        Finding {
+            rule: sample_rule("EX-005", "Critical rule that fails", Severity::Critical, "e = \"no\";"),
+            outcome: Outcome::Fail("e is \"yes\"".to_string()),
+        },
+    ];
+
+    Report {
+        flake: ".".to_string(),
+        host: "example-host".to_string(),
+        findings,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Rule, Severity};
+    use serde_json::Value;
+
+    fn unused_check(_value: &Value) -> Outcome {
+        Outcome::Pass
+    }
+
+    fn finding(id: &str, severity: Severity, outcome: Outcome) -> Finding {
+        Finding {
+            rule: Rule {
+                id: id.to_string(),
+                title: "Example".to_string(),
+                option_path: "example".to_string(),
+                applies_if: None,
+                severity,
+                rationale: "Example.".to_string(),
+                fix: "example = true;".to_string(),
+                check: unused_check,
+            },
+            outcome,
+        }
+    }
+
+    #[test]
+    fn sample_report_orders_as_documented() {
+        let report = sample_report();
+        let ids: Vec<&str> = display_order(&report.findings)
+            .iter()
+            .map(|f| f.rule.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["EX-005", "EX-002", "EX-003", "EX-001", "EX-004"]);
+    }
+
+    #[test]
+    fn counts_each_outcome() {
+        let findings = vec![
+            finding("A", Severity::Low, Outcome::Pass),
+            finding("B", Severity::Low, Outcome::Fail("x".to_string())),
+            finding("C", Severity::Low, Outcome::Fail("x".to_string())),
+            finding("D", Severity::Low, Outcome::Error("x".to_string())),
+        ];
+        assert_eq!(
+            count(&findings),
+            Counts {
+                pass: 1,
+                fail: 2,
+                not_applicable: 0,
+                error: 1
+            }
+        );
+    }
+
+    #[test]
+    fn orders_failures_by_severity_then_errors_passes_and_not_applicable() {
+        let findings = vec![
+            finding(
+                "NA",
+                Severity::High,
+                Outcome::NotApplicable("x".to_string()),
+            ),
+            finding("PASS", Severity::Critical, Outcome::Pass),
+            finding("LOW", Severity::Low, Outcome::Fail("x".to_string())),
+            finding("ERR", Severity::Medium, Outcome::Error("x".to_string())),
+            finding("CRIT", Severity::Critical, Outcome::Fail("x".to_string())),
+            finding("LOW2", Severity::Low, Outcome::Fail("x".to_string())),
+        ];
+        let ids: Vec<&str> = display_order(&findings)
+            .iter()
+            .map(|f| f.rule.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["CRIT", "LOW", "LOW2", "ERR", "PASS", "NA"]);
+    }
+}
