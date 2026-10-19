@@ -201,6 +201,11 @@ fn eval_args(flake: &str, attr_path: &str, apply: Option<&str>) -> Vec<String> {
         "--json".to_string(),
         // Read-only: never create or update flake.lock in the audited flake.
         "--no-write-lock-file".to_string(),
+        // Never apply the `nixConfig` settings of the audited flake (for
+        // example extra binary caches), even if nix.conf would accept them.
+        "--option".to_string(),
+        "accept-flake-config".to_string(),
+        "false".to_string(),
     ];
     if let Some(expression) = apply {
         args.push("--apply".to_string());
@@ -246,7 +251,8 @@ fn classify_failure(stderr: &str, status: &str) -> LoadError {
         Some(message) => message,
         None => format!("nix exited with {status} and printed no error message"),
     };
-    if message.contains("does not provide attribute") || message.contains("attribute missing") {
+    // The text Nix prints when an installable's attribute path does not exist.
+    if message.contains("does not provide attribute") {
         LoadError::MissingAttribute(message)
     } else {
         LoadError::EvalFailed(message)
@@ -341,6 +347,9 @@ mod tests {
                 "nix-command flakes",
                 "--json",
                 "--no-write-lock-file",
+                "--option",
+                "accept-flake-config",
+                "false",
                 "--",
                 ".#.nixosConfigurations.web01.config.a.b",
             ]

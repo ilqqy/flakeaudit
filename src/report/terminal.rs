@@ -64,8 +64,9 @@ pub fn render_terminal(report: &Report) -> String {
 }
 
 /// Escapes control characters so text from the audited flake cannot inject
-/// terminal escape sequences or fake extra lines into the report.
-fn sanitize(text: &str) -> String {
+/// terminal escape sequences or fake extra lines into the report. Also used
+/// for error messages printed to standard error.
+pub fn sanitize(text: &str) -> String {
     let mut result = String::new();
     for c in text.chars() {
         if c.is_control() {

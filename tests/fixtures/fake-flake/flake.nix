@@ -57,8 +57,22 @@
           protectKernelImage = throw "synthetic evaluation failure";
         };
       };
+      # Decoys for the attribute-path test. Without the `.` after `#`, Nix
+      # looks up `packages.<system>.<path>` and `legacyPackages.<system>.<path>`
+      # before `<path>`, so it would audit these insecure copies instead.
+      decoy = {
+        nixosConfigurations.hardened.config = config { permitRootLogin = "yes"; };
+        nixosConfigurations.decoy.config = config { };
+      };
+      everySystem = {
+        x86_64-linux = decoy;
+        aarch64-linux = decoy;
+      };
     in
     {
+      packages = everySystem;
+      legacyPackages = everySystem;
+
       nixosConfigurations = {
         hardened.config = config { };
         weak.config = weak;

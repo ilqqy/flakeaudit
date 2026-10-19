@@ -42,10 +42,13 @@ pub fn rules() -> Vec<Rule> {
             title: "SSH does not offer keyboard-interactive login".to_string(),
             option_path: "services.openssh.settings.KbdInteractiveAuthentication".to_string(),
             applies_if: Some(SSHD_ENABLED.to_string()),
-            severity: Severity::High,
-            rationale: "Keyboard-interactive login usually asks for the same password through \
-                        PAM, so leaving it on keeps password logins possible even after \
-                        PasswordAuthentication is turned off. NixOS enables it by default."
+            severity: Severity::Medium,
+            rationale: "Keyboard-interactive login hands authentication to PAM. On NixOS, \
+                        PAM checks passwords for sshd only while PasswordAuthentication is on, \
+                        so this setting alone does not allow passwords. It does once \
+                        PasswordAuthentication is on, or once PAM modules such as one-time \
+                        passwords or LDAP are added. Turning it off removes a login path \
+                        that key-only servers do not need. NixOS enables it by default."
                 .to_string(),
             fix: "services.openssh.settings.KbdInteractiveAuthentication = false;".to_string(),
             check: check_kbd_interactive_authentication,

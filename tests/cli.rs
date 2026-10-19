@@ -177,6 +177,52 @@ fn flake_reference_with_a_hash_is_rejected() {
 }
 
 #[test]
+fn decoys_under_packages_do_not_shadow_the_real_hosts() {
+    // The fake flake also defines insecure copies of the hosts under
+    // packages.<system> and legacyPackages.<system>.
+    let dir = copy_flake("fake-flake", "shadowing");
+
+    let audit = run_host(&dir, "hardened", &["--format", "json"]);
+    assert_eq!(audit.status.code(), Some(0), "{}", stderr_text(&audit));
+    assert_eq!(json_outcomes(&audit.stdout)["SSH-001"], "pass");
+
+    let list = run(&["--flake", dir.to_str().unwrap()]);
+    assert!(
+        !stderr_text(&list).contains("decoy"),
+        "{}",
+        stderr_text(&list)
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn control_characters_in_nix_errors_are_escaped_on_stderr() {
+    // Written here instead of as a fixture file, because the flake must
+    // contain a raw backspace and a raw C1 control character (U+009B, CSI).
+    let dir = std::env::temp_dir().join(format!(
+        "flakeaudit-test-{}-control_characters",
+        std::process::id()
+    ));
+    if dir.exists() {
+        fs::remove_dir_all(&dir).unwrap();
+    }
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("flake.nix"),
+        "{ outputs = { self }: { nixosConfigurations = throw \"A\u{8}B\u{9b}31m\"; }; }\n",
+    )
+    .unwrap();
+
+    let output = run(&["--flake", dir.to_str().unwrap(), "--host", "x"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = stderr_text(&output);
+    assert!(!stderr.contains('\u{8}'), "{stderr:?}");
+    assert!(!stderr.contains('\u{9b}'), "{stderr:?}");
+    assert!(stderr.contains("A\\u{8}B\\u{9b}31m"), "{stderr:?}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn audit_does_not_write_a_lock_file() {
     let dir = copy_flake("fake-flake", "no_lock_file");
     let output = run_host(&dir, "hardened", &[]);

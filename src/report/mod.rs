@@ -15,7 +15,7 @@ mod terminal;
 
 pub use json::render_json;
 pub use markdown::render_markdown;
-pub use terminal::render_terminal;
+pub use terminal::{render_terminal, sanitize};
 
 /// Everything a reporter needs: what was audited and what was found.
 #[derive(Debug, Clone)]
