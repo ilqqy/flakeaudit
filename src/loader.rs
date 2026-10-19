@@ -1,0 +1,416 @@
+//! Loader: reads options from a host's evaluated NixOS configuration.
+//!
+//! Every read runs one `nix eval --json` process. The command is built as an
+//! argument list for [`std::process::Command`], never as a shell string, and
+//! the flake reference, host name and option path are validated first.
+//!
+//! The loader only reads. `--no-write-lock-file` stops Nix from creating or
+//! updating `flake.lock` in the audited flake.
+
+use std::fmt;
+use std::io;
+use std::process::Command;
+
+use serde_json::Value;
+
+/// The program we run. Found through `PATH`, like any other command.
+const NIX_PROGRAM: &str = "nix";
+
+/// Everything that can go wrong while reading from a flake.
+///
+/// Variants hold `String`s instead of the original error types so the enum
+/// can derive `Clone` and `PartialEq`: the runner reuses results, and tests
+/// compare them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadError {
+    /// A flake reference, host name or option path was rejected before
+    /// running Nix. The text says which input and why.
+    InvalidInput(String),
+    /// The `nix` program is not installed or not on `PATH`.
+    NixNotFound,
+    /// Nix says the attribute does not exist: the option is not defined in
+    /// this configuration, or the host does not exist.
+    MissingAttribute(String),
+    /// Nix ran but evaluation failed, for example because a removed option
+    /// was read. The text is Nix's own error message.
+    EvalFailed(String),
+    /// Nix succeeded but printed something that is not JSON.
+    InvalidJson(String),
+    /// Nix could not be started for another reason, for example missing
+    /// permissions.
+    Io(String),
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            LoadError::InvalidInput(reason) => write!(f, "invalid input: {reason}"),
+            LoadError::NixNotFound => write!(
+                f,
+                "the `nix` command was not found; install Nix or add it to PATH"
+            ),
+            LoadError::MissingAttribute(message) => write!(f, "not found: {message}"),
+            LoadError::EvalFailed(message) => write!(f, "nix evaluation failed: {message}"),
+            LoadError::InvalidJson(message) => {
+                write!(f, "nix printed output that is not valid JSON: {message}")
+            }
+            LoadError::Io(message) => write!(f, "could not run nix: {message}"),
+        }
+    }
+}
+
+/// Lets `?` convert a `LoadError` into other error types, such as
+/// `anyhow::Error` in the command-line code.
+impl std::error::Error for LoadError {}
+
+/// Reads options from one host of one flake.
+///
+/// The fields are private, and [`Loader::new`] is the only way to build a
+/// `Loader`, so the flake reference and host name are always validated.
+#[derive(Debug, Clone)]
+pub struct Loader {
+    flake: String,
+    host: String,
+}
+
+impl Loader {
+    /// Validates the flake reference and host name. This does not run Nix,
+    /// so it does not check that the host exists; use [`list_hosts`] for that.
+    pub fn new(flake: &str, host: &str) -> Result<Loader, LoadError> {
+        validate_flake(flake)?;
+        validate_host(host)?;
+        Ok(Loader {
+            flake: flake.to_string(),
+            host: host.to_string(),
+        })
+    }
+
+    /// Evaluates `config.<option_path>` for this host and returns it as JSON.
+    pub fn eval_option(&self, option_path: &str) -> Result<Value, LoadError> {
+        validate_option_path(option_path)?;
+        let attr_path = format!("nixosConfigurations.{}.config.{}", self.host, option_path);
+        let args = eval_args(&self.flake, &attr_path, None);
+        run_nix_eval(NIX_PROGRAM, &args)
+    }
+}
+
+/// Returns the names of the NixOS configurations in a flake, that is, the
+/// attribute names of `nixosConfigurations`.
+pub fn list_hosts(flake: &str) -> Result<Vec<String>, LoadError> {
+    validate_flake(flake)?;
+    let args = eval_args(flake, "nixosConfigurations", Some("builtins.attrNames"));
+    let value = run_nix_eval(NIX_PROGRAM, &args)?;
+
+    let Some(items) = value.as_array() else {
+        return Err(LoadError::InvalidJson(format!(
+            "expected a list of host names, got {value}"
+        )));
+    };
+    let mut hosts = Vec::new();
+    for item in items {
+        match item.as_str() {
+            Some(name) => hosts.push(name.to_string()),
+            None => {
+                return Err(LoadError::InvalidJson(format!(
+                    "expected a host name, got {item}"
+                )))
+            }
+        }
+    }
+    Ok(hosts)
+}
+
+/// Checks a flake reference such as `.`, `/etc/nixos` or `github:owner/repo`.
+///
+/// Even without a shell, an argument can be misread: one starting with `-`
+/// looks like a flag to Nix, and a `#` would let the caller choose the
+/// attribute path and bypass the host check.
+fn validate_flake(flake: &str) -> Result<(), LoadError> {
+    if flake.is_empty() {
+        return Err(LoadError::InvalidInput(
+            "the flake reference is empty".to_string(),
+        ));
+    }
+    if flake.starts_with('-') {
+        return Err(LoadError::InvalidInput(format!(
+            "flake reference {flake:?} must not start with '-'"
+        )));
+    }
+    if flake.contains('#') {
+        return Err(LoadError::InvalidInput(format!(
+            "flake reference {flake:?} must not contain '#'; pass the host with --host"
+        )));
+    }
+    if flake.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(LoadError::InvalidInput(format!(
+            "flake reference {flake:?} must not contain spaces or control characters"
+        )));
+    }
+    Ok(())
+}
+
+/// Checks a host name, the attribute under `nixosConfigurations`.
+///
+/// Only letters, digits, `-` and `_` are accepted. A `.` would be read as an
+/// extra level of the attribute path.
+fn validate_host(host: &str) -> Result<(), LoadError> {
+    if host.is_empty() {
+        return Err(LoadError::InvalidInput(
+            "the host name is empty".to_string(),
+        ));
+    }
+    if host.starts_with('-') {
+        return Err(LoadError::InvalidInput(format!(
+            "host name {host:?} must not start with '-'"
+        )));
+    }
+    if !host.chars().all(is_name_char) {
+        return Err(LoadError::InvalidInput(format!(
+            "host name {host:?} may only contain letters, digits, '-' and '_'"
+        )));
+    }
+    Ok(())
+}
+
+/// Checks an option path such as `services.openssh.settings.PermitRootLogin`:
+/// one or more names separated by single dots.
+fn validate_option_path(path: &str) -> Result<(), LoadError> {
+    for part in path.split('.') {
+        if part.is_empty() || !part.chars().all(is_name_char) {
+            return Err(LoadError::InvalidInput(format!(
+                "option path {path:?} must be names made of letters, digits, '-' and '_', separated by single dots"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn is_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-' || c == '_'
+}
+
+/// Builds the arguments for `nix eval`. Each element becomes exactly one
+/// argument of the process; nothing is split on spaces or interpreted.
+fn eval_args(flake: &str, attr_path: &str, apply: Option<&str>) -> Vec<String> {
+    let mut args = vec![
+        "eval".to_string(),
+        // Flakes are still "experimental" in Nix; enable them for this
+        // command only instead of requiring a change to nix.conf.
+        "--extra-experimental-features".to_string(),
+        "nix-command flakes".to_string(),
+        "--json".to_string(),
+        // Read-only: never create or update flake.lock in the audited flake.
+        "--no-write-lock-file".to_string(),
+    ];
+    if let Some(expression) = apply {
+        args.push("--apply".to_string());
+        args.push(expression.to_string());
+    }
+    // `--` ends the options, so the next argument is never read as a flag.
+    args.push("--".to_string());
+    // The `.` after `#` makes the attribute path absolute. Without it Nix
+    // tries `packages.<system>.<path>` and `legacyPackages.<system>.<path>`
+    // first, so a flake could make us audit a different value.
+    args.push(format!("{flake}#.{attr_path}"));
+    args
+}
+
+/// Runs `program` with `args` and parses its standard output as JSON.
+///
+/// `program` is a parameter so tests can run a stand-in instead of Nix.
+fn run_nix_eval(program: &str, args: &[String]) -> Result<Value, LoadError> {
+    let output = match Command::new(program).args(args).output() {
+        Ok(output) => output,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(LoadError::NixNotFound)
+        }
+        Err(error) => return Err(LoadError::Io(error.to_string())),
+    };
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(classify_failure(&stderr, &output.status.to_string()));
+    }
+
+    serde_json::from_slice(&output.stdout)
+        .map_err(|error| LoadError::InvalidJson(error.to_string()))
+}
+
+/// Turns the standard error of a failed `nix eval` into a [`LoadError`].
+///
+/// Nix has no machine-readable error codes here, so this matches on the
+/// message text. Anything we do not recognise is reported as `EvalFailed`,
+/// never silently ignored.
+fn classify_failure(stderr: &str, status: &str) -> LoadError {
+    let message = match last_error_message(stderr) {
+        Some(message) => message,
+        None => format!("nix exited with {status} and printed no error message"),
+    };
+    if message.contains("does not provide attribute") || message.contains("attribute missing") {
+        LoadError::MissingAttribute(message)
+    } else {
+        LoadError::EvalFailed(message)
+    }
+}
+
+/// Returns the text after the last `error:` in Nix's output.
+///
+/// When evaluation fails deep inside nixpkgs, Nix prints a trace of
+/// `… while evaluating` lines, and the root cause is the last `error:` line.
+fn last_error_message(stderr: &str) -> Option<String> {
+    let mut found = None;
+    for line in stderr.lines() {
+        if let Some(rest) = line.trim_start().strip_prefix("error:") {
+            let rest = rest.trim();
+            if !rest.is_empty() {
+                found = Some(rest.to_string());
+            }
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_common_flake_references() {
+        for flake in [".", "/etc/nixos", "github:owner/repo", "path:./x?dir=sub"] {
+            assert_eq!(validate_flake(flake), Ok(()), "{flake}");
+        }
+    }
+
+    #[test]
+    fn rejects_flake_references_that_could_change_the_command() {
+        for flake in ["", "--impure", ".#other", "a b", "a\nb"] {
+            assert!(
+                matches!(validate_flake(flake), Err(LoadError::InvalidInput(_))),
+                "{flake:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_plain_host_names() {
+        for host in ["web01", "my-laptop", "build_box"] {
+            assert_eq!(validate_host(host), Ok(()), "{host}");
+        }
+    }
+
+    #[test]
+    fn rejects_host_names_that_could_change_the_attribute_path() {
+        for host in ["", "-x", "a.b", "a b", "a\"b", "a;b", "a/b", "${x}"] {
+            assert!(
+                matches!(validate_host(host), Err(LoadError::InvalidInput(_))),
+                "{host:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn checks_option_paths() {
+        assert_eq!(
+            validate_option_path("services.openssh.settings.PermitRootLogin"),
+            Ok(())
+        );
+        assert_eq!(validate_option_path("nix.settings.trusted-users"), Ok(()));
+        for path in ["", ".a", "a.", "a..b", "a.\"b.c\"", "a b"] {
+            assert!(
+                matches!(validate_option_path(path), Err(LoadError::InvalidInput(_))),
+                "{path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn loader_new_validates_both_inputs() {
+        assert!(Loader::new(".", "web01").is_ok());
+        assert!(Loader::new("-x", "web01").is_err());
+        assert!(Loader::new(".", "a.b").is_err());
+    }
+
+    #[test]
+    fn builds_an_absolute_attribute_path_after_end_of_options() {
+        let args = eval_args(".", "nixosConfigurations.web01.config.a.b", None);
+        assert_eq!(
+            args,
+            vec![
+                "eval",
+                "--extra-experimental-features",
+                "nix-command flakes",
+                "--json",
+                "--no-write-lock-file",
+                "--",
+                ".#.nixosConfigurations.web01.config.a.b",
+            ]
+        );
+    }
+
+    #[test]
+    fn adds_the_apply_expression_before_the_installable() {
+        let args = eval_args(".", "nixosConfigurations", Some("builtins.attrNames"));
+        let apply = args.iter().position(|a| a == "--apply");
+        let end = args.iter().position(|a| a == "--");
+        assert!(apply.is_some() && apply < end);
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some(".#.nixosConfigurations")
+        );
+    }
+
+    #[test]
+    fn missing_program_is_reported_as_nix_not_found() {
+        let result = run_nix_eval("flakeaudit-test-no-such-program", &[]);
+        assert_eq!(result, Err(LoadError::NixNotFound));
+    }
+
+    #[test]
+    fn parses_standard_output_as_json() {
+        // `echo` stands in for nix: it prints its argument and succeeds.
+        let result = run_nix_eval("echo", &["{\"enable\": true}".to_string()]);
+        assert_eq!(result, Ok(serde_json::json!({ "enable": true })));
+    }
+
+    #[test]
+    fn non_json_output_is_an_error() {
+        let result = run_nix_eval("echo", &["not json".to_string()]);
+        assert!(matches!(result, Err(LoadError::InvalidJson(_))));
+    }
+
+    #[test]
+    fn failure_without_message_is_still_an_error() {
+        // `false` exits with status 1 and prints nothing.
+        let result = run_nix_eval("false", &[]);
+        assert!(matches!(result, Err(LoadError::EvalFailed(_))));
+    }
+
+    #[test]
+    fn classifies_a_missing_attribute() {
+        let stderr = "warning: Git tree '/src/demo' is dirty\n\
+                      error: flake 'path:/src/demo' does not provide attribute 'nixosConfigurations.web01.config.services.nope'\n\
+                      \x20      Did you mean one of gnome or ntp?\n";
+        assert_eq!(
+            classify_failure(stderr, "exit status: 1"),
+            LoadError::MissingAttribute(
+                "flake 'path:/src/demo' does not provide attribute 'nixosConfigurations.web01.config.services.nope'"
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn reports_the_root_cause_of_an_evaluation_trace() {
+        let stderr = "error:\n\
+                      \x20      … while evaluating the attribute 'banner'\n\
+                      \n\
+                      \x20      error: The option `services.openssh.banner' can no longer be used since it's been removed.\n";
+        assert_eq!(
+            classify_failure(stderr, "exit status: 1"),
+            LoadError::EvalFailed(
+                "The option `services.openssh.banner' can no longer be used since it's been removed."
+                    .to_string()
+            )
+        );
+    }
+}
