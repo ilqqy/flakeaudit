@@ -138,13 +138,42 @@ nix develop -c cargo test
 
 `tests/fixtures/` holds synthetic hosts as JSON files. Each file lists option values, as `nix eval --json` would print them, and the expected outcome of each rule. `tests/rule_fixtures.rs` runs them through the real runner. `tests/snapshots/` holds hand-written expected reports (`terminal.txt`, `report.json`, `report.md`) that the reporter tests compare against.
 
+`tests/cli.rs` runs the real binary and real `nix eval` against `tests/fixtures/fake-flake`, a flake without inputs whose hosts are plain attribute sets, so it needs no network. One ignored test evaluates a real NixOS system from pinned nixpkgs; it needs network access and catches options that were renamed or removed:
+
+```sh
+nix develop -c cargo test --test cli -- --ignored
+```
+
 ## Threat model
 
-TODO(opus): written by the reviewer.
+**What flakeaudit is for.** It catches insecure settings in a NixOS configuration before the configuration is deployed, for example in CI on every pull request. It answers one question: what will these 16 settings be on this host, according to the flake?
+
+**What it trusts.** Auditing a flake means evaluating it, and evaluating a flake runs its Nix code with your Nix privileges. flakeaudit does not pass `--impure`, so the evaluation is pure (no environment variables, no files outside the flake and its inputs). Evaluation can still fetch the flake's inputs from the network, and import-from-derivation can build derivations in the Nix sandbox and add them to the Nix store. Do not audit a flake you would not run `nix eval` on yourself; flakeaudit is not a sandbox for untrusted code.
+
+**What "read-only" means here.** flakeaudit never changes the audited flake (it passes `--no-write-lock-file`), never changes the system configuration and never connects to a host. The Nix store may still grow from fetched inputs and evaluation-time builds, as with any `nix eval`.
+
+**What it defends against.**
+
+- Argument injection into the `nix` command: the command is an argument list (no shell), inputs are validated (no leading `-`, no `#`, no whitespace or control characters, host names limited to letters, digits, `-` and `_`), and `--` ends the options.
+- Attribute-path confusion: the absolute attribute path (`#.nixosConfigurations...`) stops a flake from making `packages.<system>.nixosConfigurations.<host>` shadow the real host.
+- Injection through the report: messages can contain text from the flake (option values, Nix error messages). The terminal report escapes control characters, the Markdown report escapes Markdown and HTML characters, and JSON escaping is lossless.
+- False reassurance: a setting that cannot be read is an error, never a pass, and exit code 3 makes CI fail when that happens. One broken rule cannot stop the others.
+
+**What it does not defend against.** Someone who can change the flake can also change the CI workflow that runs flakeaudit, so in CI flakeaudit only adds a check, not a trust boundary. It audits `nixosConfigurations.<host>`; if you deploy from another output (for example a deployment tool's own host list), the results may not describe what is deployed.
 
 ## Limitations
 
-TODO(opus): written by the reviewer.
+- **Coverage.** A clean report means these 16 checks passed, not that the host is secure. Package vulnerabilities, secrets, service-specific settings and the running system are out of scope.
+- **nixpkgs version.** Option names, types and defaults were verified against nixpkgs `fe13242` (nixos-unstable, 2026-10-15). On other versions an option may be named differently; that shows up as an error, not as a pass.
+- **SSH.** The SSH rules read `services.openssh.settings` only. Lines added through `services.openssh.extraConfig` (including `Match` blocks) are not parsed and can override them. `PermitRootLogin = "prohibit-password"` (the NixOS default) passes: root can still log in with a key.
+- **Firewall.** FW-002 reads only `networking.firewall.allowedTCPPorts`. Ports opened per interface, port ranges, UDP ports and hand-written iptables or nftables rules are not checked. Most NixOS services with an `openFirewall` option add their ports to `allowedTCPPorts`, so those are covered; a few open UDP ports or port ranges instead, and those are not.
+- **sudo.** The sudo rules do not apply when `security.sudo.enable` is false. sudo-rs and doas have their own options, which are not checked.
+- **Kernel log.** When `kernel.dmesg_restrict` is not set, KERNEL-002 passes because kernels built by nixpkgs restrict the log by default. A custom kernel may not.
+- **Error detection.** Nix has no machine-readable error codes for evaluation, so the loader tells "option missing" from other failures by matching Nix's English error text. If a future Nix changes that text, a missing option is reported as an evaluation failure. Either way it is an error, never a pass.
+- **Speed.** Each option is a separate `nix eval` process that evaluates the host again. A full audit takes seconds to minutes, depending on the configuration and on Nix's evaluation cache.
+- **Host names.** Hosts whose names contain characters other than letters, digits, `-` and `_` (for example a `.`) are rejected.
+- **Report escaping.** The terminal report escapes control characters but not Unicode bidirectional-control characters (for example U+202E), which some terminals use to reorder text. In Markdown, a URL in a message stays visible text, but GitHub may still make it clickable.
+- **Panics.** A panicking check becomes an error outcome. This relies on unwinding; a build with `panic = "abort"` would stop the whole run.
 
 ## Future work
 
