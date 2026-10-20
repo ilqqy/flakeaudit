@@ -1,1 +1,4 @@
 /target
+# `nix build` output links
+/result
+/result-*

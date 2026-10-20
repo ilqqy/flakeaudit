@@ -1,6 +1,5 @@
-# flakeaudit
-
-flakeaudit is a read-only security audit of the evaluated NixOS configurations in a flake.
+# flakeaudit: a security audit for NixOS flake configurations
+flakeaudit is a read-only CLI that checks the evaluated NixOS configurations in a flake for security misconfigurations. It is unrelated to the `nix-audit` crate, which audits flake efficiency, not security.
 
 ## What it does and does not do
 

@@ -3,6 +3,8 @@ name = "flakeaudit"
 version = "0.1.0"
 edition = "2021"
 description = "Read-only security audit of the evaluated NixOS configurations in a flake"
+license = "MIT"
+repository = "https://github.com/ilqqy/flakeaudit"
 
 [dependencies]
 anyhow = "1.0.104"
