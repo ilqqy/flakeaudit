@@ -92,7 +92,8 @@ impl Loader {
     pub fn eval_option(&self, option_path: &str) -> Result<Value, LoadError> {
         validate_option_path(option_path)?;
         let attr_path = format!("nixosConfigurations.{}.config.{}", self.host, option_path);
-        let args = eval_args(&self.flake, &attr_path, None);
+        let apply = projection_expr(option_path);
+        let args = eval_args(&self.flake, &attr_path, apply);
         run_nix_eval(NIX_PROGRAM, &args)
     }
 
@@ -199,16 +200,40 @@ impl Loader {
     }
 }
 
+/// Optional Nix projection applied to sensitive or derivation-bearing options
+/// so neither raw secret values nor unserializable derivations leave Nix.
+fn projection_expr(option_path: &str) -> Option<&'static str> {
+    match option_path {
+        // Project only boolean flags indicating whether a plaintext password is set.
+        // Never export password strings or touch user `packages`/`shell` derivations.
+        "users.users" => Some(
+            "v: if builtins.isAttrs v then builtins.mapAttrs (_: u: if builtins.isAttrs u then { hasPassword = let r = builtins.tryEval ((u.password or null) != null); in if r.success then r.value else false; hasInitialPassword = let r = builtins.tryEval ((u.initialPassword or null) != null); in if r.success then r.value else false; } else u) v else v",
+        ),
+        // Project only key -> non-empty boolean so secret values never leave Nix.
+        "environment.variables" => Some(
+            "v: if builtins.isAttrs v then builtins.mapAttrs (_: val: let r = builtins.tryEval (val != null && val != \"\" && val != []); in if r.success then r.value else false) v else v",
+        ),
+        _ => None,
+    }
+}
+
 /// Builds a pure Nix `--apply` function that reads each validated option path
 /// from `cfg` inside `builtins.tryEval` and forces JSON-serializability.
 fn build_batch_apply_expr(paths: &[String]) -> String {
     let mut expr = String::from(
-        "cfg: let readPath = parts: let step = cur: rem: if rem == [] then { ok = true; val = cur; } else if builtins.isAttrs cur && builtins.hasAttr (builtins.head rem) cur then step (builtins.getAttr (builtins.head rem) cur) (builtins.tail rem) else { ok = false; missing = true; }; res = builtins.tryEval (let r = step cfg parts; in if r.ok then let _ = builtins.toJSON r.val; in r else r); in if res.success then res.value else { ok = false; missing = false; }; in { ",
+        "cfg: let readPath = proj: parts: let step = cur: rem: if rem == [] then { ok = true; val = proj cur; } else if builtins.isAttrs cur && builtins.hasAttr (builtins.head rem) cur then step (builtins.getAttr (builtins.head rem) cur) (builtins.tail rem) else { ok = false; missing = true; }; res = builtins.tryEval (let r = step cfg parts; in if r.ok then let _ = builtins.toJSON r.val; in r else r); in if res.success then res.value else { ok = false; missing = false; }; id = x: x; in { ",
     );
     for path in paths {
         expr.push('"');
         expr.push_str(path);
-        expr.push_str("\" = readPath [ ");
+        expr.push_str("\" = readPath ");
+        if let Some(proj) = projection_expr(path) {
+            expr.push('(');
+            expr.push_str(proj);
+            expr.push_str(") [ ");
+        } else {
+            expr.push_str("id [ ");
+        }
         for seg in path.split('.') {
             expr.push('"');
             expr.push_str(seg);
@@ -602,10 +627,18 @@ mod tests {
         assert!(expr.contains("builtins.tryEval"));
         assert!(expr.contains("builtins.toJSON"));
         assert!(expr.contains(
-            "\"services.openssh.enable\" = readPath [ \"services\" \"openssh\" \"enable\" ];"
+            "\"services.openssh.enable\" = readPath id [ \"services\" \"openssh\" \"enable\" ];"
         ));
         assert!(expr.contains(
-            "\"nix.settings.trusted-users\" = readPath [ \"nix\" \"settings\" \"trusted-users\" ];"
+            "\"nix.settings.trusted-users\" = readPath id [ \"nix\" \"settings\" \"trusted-users\" ];"
         ));
+
+        let projected = build_batch_apply_expr(&[
+            "users.users".to_string(),
+            "environment.variables".to_string(),
+        ]);
+        assert!(projected.contains("hasPassword"));
+        assert!(projected.contains("hasInitialPassword"));
+        assert!(projected.contains("\"environment.variables\" = readPath ("));
     }
 }

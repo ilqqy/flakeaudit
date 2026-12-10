@@ -114,7 +114,7 @@ fn hardened_host_passes_every_rule() {
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_text(&output));
     assert!(stdout_text(&output)
-        .contains("27 rules: 0 failed, 0 could not be checked, 27 passed, 0 not applicable"));
+        .contains("29 rules: 0 failed, 0 could not be checked, 29 passed, 0 not applicable"));
 }
 
 #[test]
@@ -161,7 +161,7 @@ fn empty_host_cannot_be_checked_and_exits_three() {
 
     assert_eq!(output.status.code(), Some(3), "{}", stderr_text(&output));
     let outcomes = json_outcomes(&output.stdout);
-    assert_eq!(outcomes.len(), 27);
+    assert_eq!(outcomes.len(), 29);
     for (id, outcome) in &outcomes {
         assert_eq!(outcome, "error", "{id}");
     }

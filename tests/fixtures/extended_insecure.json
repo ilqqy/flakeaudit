@@ -15,6 +15,12 @@
       }
     ],
     "services.displayManager.autoLogin.enable": true,
+    "users.users": {
+      "alice": { "hasPassword": true, "hasInitialPassword": false }
+    },
+    "environment.variables": {
+      "GITHUB_TOKEN": true
+    },
     "nix.settings": {
       "trusted-users": ["root"],
       "extra-trusted-users": ["@wheel"],
@@ -33,6 +39,8 @@
     "FW-004": "fail",
     "FW-005": "fail",
     "SUDO-003": "fail",
+    "USERS-002": "fail",
+    "SECRET-001": "fail",
     "AUTH-001": "fail",
     "NIX-002": "fail",
     "NIX-003": "fail",

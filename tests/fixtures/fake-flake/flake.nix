@@ -36,6 +36,12 @@
             extraRules = [ ];
           };
           users.mutableUsers = false;
+          users.users = {
+            root = { };
+          };
+          environment.variables = {
+            EDITOR = "vim";
+          };
           services.displayManager.autoLogin.enable = false;
           nix.settings = {
             trusted-users = trustedUsers;

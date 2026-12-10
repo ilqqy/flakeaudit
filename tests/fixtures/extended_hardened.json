@@ -15,6 +15,12 @@
       }
     ],
     "services.displayManager.autoLogin.enable": false,
+    "users.users": {
+      "root": { "hasPassword": false, "hasInitialPassword": false }
+    },
+    "environment.variables": {
+      "EDITOR": true
+    },
     "nix.settings": {
       "trusted-users": ["root"],
       "extra-trusted-users": [],
@@ -33,6 +39,8 @@
     "FW-004": "pass",
     "FW-005": "pass",
     "SUDO-003": "pass",
+    "USERS-002": "pass",
+    "SECRET-001": "pass",
     "AUTH-001": "pass",
     "NIX-002": "pass",
     "NIX-003": "pass",

@@ -73,6 +73,38 @@ pub fn rules() -> Vec<Rule> {
             check: check_mutable_users,
         },
         Rule {
+            id: "USERS-002".to_string(),
+            title: "No plaintext user passwords are stored in the Nix store".to_string(),
+            option_path: "users.users".to_string(),
+            applies_if: None,
+            severity: Severity::Critical,
+            rationale: "Setting users.users.<name>.password or initialPassword writes the \
+                        plaintext password into the NixOS activation script inside /nix/store, \
+                        which is world-readable by every local user and often committed to git. \
+                        Use hashedPasswordFile managed by sops-nix or agenix instead."
+                .to_string(),
+            fix: "# Replace `password` / `initialPassword` with an out-of-store hash file:\n\
+                  # users.users.<name>.hashedPasswordFile = \"/run/secrets/<name>-password\";"
+                .to_string(),
+            check: check_plaintext_user_passwords,
+        },
+        Rule {
+            id: "SECRET-001".to_string(),
+            title: "No secret-like values are exposed in global environment.variables".to_string(),
+            option_path: "environment.variables".to_string(),
+            applies_if: None,
+            severity: Severity::High,
+            rationale: "Everything in environment.variables is written into world-readable \
+                        /etc/profile inside /nix/store and exported into every user process. \
+                        Storing tokens, API keys, or passwords there leaks them to every local \
+                        user and process."
+                .to_string(),
+            fix: "# Move secret environment variables out of environment.variables into\n\
+                  # systemd EnvironmentFile / sops-nix / agenix runtime secrets."
+                .to_string(),
+            check: check_env_variable_secrets,
+        },
+        Rule {
             id: "AUTH-001".to_string(),
             title: "Graphical automatic login is disabled".to_string(),
             option_path: "services.displayManager.autoLogin.enable".to_string(),
@@ -144,6 +176,121 @@ fn check_mutable_users(value: &Value) -> Outcome {
 
 fn check_auto_login(value: &Value) -> Outcome {
     check_bool("services.displayManager.autoLogin.enable", value, false)
+}
+
+/// USERS-002. Reads the projected `users.users` map where each user entry has
+/// `hasPassword` and `hasInitialPassword` booleans (never raw password values).
+fn check_plaintext_user_passwords(value: &Value) -> Outcome {
+    let Some(users) = value.as_object() else {
+        return wrong_type("users.users", "an attribute set of users", value);
+    };
+
+    let mut exposed = Vec::new();
+    for (name, entry) in users {
+        let Some(obj) = entry.as_object() else {
+            return Outcome::Error(format!(
+                "users.users.{name}: expected an attribute set, got {entry}"
+            ));
+        };
+        let has_pw = obj
+            .get("hasPassword")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| obj.get("password").is_some_and(|v| !v.is_null()));
+        let has_init = obj
+            .get("hasInitialPassword")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| obj.get("initialPassword").is_some_and(|v| !v.is_null()));
+        if has_pw && has_init {
+            exposed.push(format!("{name} (password, initialPassword)"));
+        } else if has_pw {
+            exposed.push(format!("{name} (password)"));
+        } else if has_init {
+            exposed.push(format!("{name} (initialPassword)"));
+        }
+    }
+    exposed.sort();
+
+    if exposed.is_empty() {
+        Outcome::Pass
+    } else {
+        Outcome::Fail(format!(
+            "plaintext password configured for {}",
+            exposed.join(", ")
+        ))
+    }
+}
+
+/// SECRET-001. Reads the projected `environment.variables` map (`name -> bool`
+/// indicating non-empty value) and flags high-confidence secret variable names.
+fn check_env_variable_secrets(value: &Value) -> Outcome {
+    let Some(vars) = value.as_object() else {
+        return wrong_type("environment.variables", "an attribute set", value);
+    };
+
+    let mut flagged = Vec::new();
+    for (name, val) in vars {
+        let non_empty = match val {
+            Value::Bool(b) => *b,
+            Value::String(s) => !s.is_empty(),
+            Value::Array(a) => !a.is_empty(),
+            Value::Null => false,
+            _ => true,
+        };
+        if non_empty && is_secret_env_name(name) {
+            flagged.push(name.clone());
+        }
+    }
+    flagged.sort();
+
+    if flagged.is_empty() {
+        Outcome::Pass
+    } else {
+        Outcome::Fail(format!(
+            "secret-like environment.variables set in /nix/store: {}",
+            flagged.join(", ")
+        ))
+    }
+}
+
+fn is_secret_env_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    const EXACT: &[&str] = &[
+        "PASSWORD",
+        "PASSWD",
+        "SECRET",
+        "SECRET_KEY",
+        "API_KEY",
+        "APIKEY",
+        "AUTH_TOKEN",
+        "ACCESS_TOKEN",
+        "PRIVATE_KEY",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "GITLAB_TOKEN",
+        "NPM_TOKEN",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "DATABASE_URL",
+        "JWT_SECRET",
+    ];
+    if EXACT.contains(&upper.as_str()) {
+        return true;
+    }
+    const SUFFIXES: &[&str] = &[
+        "_SECRET",
+        "_SECRET_KEY",
+        "_TOKEN",
+        "_API_KEY",
+        "_APIKEY",
+        "_PASSWORD",
+        "_PASSWD",
+        "_PRIVATE_KEY",
+        "_CLIENT_SECRET",
+        "_SIGNING_KEY",
+    ];
+    SUFFIXES.iter().any(|suffix| upper.ends_with(suffix))
 }
 
 /// SUDO-003. Fails when any `security.sudo.extraRules` entry grants `NOPASSWD`
@@ -410,6 +557,51 @@ mod tests {
         assert_eq!(
             check_nix_sandbox_and_sigs(&json!({ "sandbox": false, "require-sigs": false })),
             Outcome::Fail("sandbox is false; require-sigs is false".to_string())
+        );
+    }
+
+    #[test]
+    fn plaintext_user_passwords_detects_password_and_initial_password() {
+        let clean = json!({
+            "root": { "hasPassword": false, "hasInitialPassword": false },
+            "alice": { "hasPassword": false, "hasInitialPassword": false }
+        });
+        assert_eq!(check_plaintext_user_passwords(&clean), Outcome::Pass);
+
+        let leaked = json!({
+            "alice": { "hasPassword": true, "hasInitialPassword": false },
+            "bob": { "hasPassword": false, "hasInitialPassword": true }
+        });
+        assert_eq!(
+            check_plaintext_user_passwords(&leaked),
+            Outcome::Fail(
+                "plaintext password configured for alice (password), bob (initialPassword)"
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn env_variable_secrets_flags_tokens_without_false_positives() {
+        let clean = json!({
+            "EDITOR": true,
+            "SSH_ASKPASS": false,
+            "LESSKEYIN_SYSTEM": true,
+            "GITHUB_TOKEN": false
+        });
+        assert_eq!(check_env_variable_secrets(&clean), Outcome::Pass);
+
+        let leaked = json!({
+            "EDITOR": true,
+            "GITHUB_TOKEN": true,
+            "STRIPE_API_KEY": true
+        });
+        assert_eq!(
+            check_env_variable_secrets(&leaked),
+            Outcome::Fail(
+                "secret-like environment.variables set in /nix/store: GITHUB_TOKEN, STRIPE_API_KEY"
+                    .to_string()
+            )
         );
     }
 }
