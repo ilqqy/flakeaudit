@@ -39,7 +39,7 @@ pub fn audit(loader: &Loader, rules: &[Rule]) -> Vec<Finding> {
     audit_with_progress(loader, rules, |_| true)
 }
 
-/// Like [`audit`], calling `on_progress` before each `nix eval`.
+/// Like [`audit`], calling `on_progress` before each batched `nix eval` round.
 ///
 /// Returning `false` from `on_progress` stops loading further options early.
 pub fn audit_with_progress<F>(loader: &Loader, rules: &[Rule], mut on_progress: F) -> Vec<Finding>
@@ -47,32 +47,36 @@ where
     F: FnMut(AuditProgress) -> bool,
 {
     let mut values = Values::new();
-    let mut cancelled = false;
-    // The first round loads the `applies_if` options and the options of
-    // rules without one. The second round loads the options of the rules
-    // that turned out to apply. Every round adds at least one new path, so
-    // the loop ends.
+    // Round 1 loads every `applies_if` condition plus unconditional options in
+    // one batched `nix eval`. Round 2 loads every remaining option whose
+    // condition evaluated to `true` in a second batched `nix eval`.
     loop {
         let paths = options_to_load(rules, &values);
         if paths.is_empty() {
             break;
         }
-        for path in paths {
-            let completed = values.len();
-            let total = completed + remaining_option_count(rules, &values);
-            if !on_progress(AuditProgress {
-                option_path: path.clone(),
-                completed,
-                total,
-            }) {
-                cancelled = true;
-                break;
-            }
-            let result = loader.eval_option(&path);
-            values.insert(path, result);
-        }
-        if cancelled {
+        let completed = values.len();
+        let total = completed + remaining_option_count(rules, &values);
+        let label = match paths.as_slice() {
+            [single] => single.clone(),
+            [first, rest @ ..] => format!("{first} (+{} more)", rest.len()),
+            [] => String::new(),
+        };
+        if !on_progress(AuditProgress {
+            option_path: label,
+            completed,
+            total,
+        }) {
             break;
+        }
+        let batch = loader.eval_options(&paths);
+        for path in paths {
+            let result = batch.get(&path).cloned().unwrap_or_else(|| {
+                Err(LoadError::MissingAttribute(format!(
+                    "attribute '{path}' was not returned by batch eval"
+                )))
+            });
+            values.insert(path, result);
         }
     }
     run_rules(rules, &values)

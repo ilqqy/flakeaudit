@@ -7,6 +7,7 @@
 //! The loader only reads. `--no-write-lock-file` stops Nix from creating or
 //! updating `flake.lock` in the audited flake.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::process::Command;
@@ -94,6 +95,129 @@ impl Loader {
         let args = eval_args(&self.flake, &attr_path, None);
         run_nix_eval(NIX_PROGRAM, &args)
     }
+
+    /// Evaluates multiple `config.<option_path>` attributes in a single batched
+    /// `nix eval --json --apply` call, preserving per-option error isolation.
+    ///
+    /// Each option is read inside `builtins.tryEval` and forced through
+    /// `builtins.toJSON` so one failing or non-JSON option never aborts the
+    /// batch. For any individual option that threw an evaluation error (rather
+    /// than simply being absent), falls back to [`Loader::eval_option`] for
+    /// that single path so Nix's exact error message is preserved.
+    pub fn eval_options(
+        &self,
+        option_paths: &[String],
+    ) -> HashMap<String, Result<Value, LoadError>> {
+        let mut results = HashMap::with_capacity(option_paths.len());
+        if option_paths.is_empty() {
+            return results;
+        }
+        if option_paths.len() == 1 {
+            if let Some(path) = option_paths.first() {
+                results.insert(path.clone(), self.eval_option(path));
+            }
+            return results;
+        }
+
+        let mut valid_paths = Vec::with_capacity(option_paths.len());
+        for path in option_paths {
+            if let Err(err) = validate_option_path(path) {
+                results.insert(path.clone(), Err(err));
+            } else {
+                valid_paths.push(path.clone());
+            }
+        }
+        if valid_paths.is_empty() {
+            return results;
+        }
+
+        let apply_expr = build_batch_apply_expr(&valid_paths);
+        let attr_path = format!("nixosConfigurations.{}.config", self.host);
+        let args = eval_args(&self.flake, &attr_path, Some(&apply_expr));
+
+        match run_nix_eval(NIX_PROGRAM, &args) {
+            Ok(Value::Object(mut map)) => {
+                for path in valid_paths {
+                    let outcome = match map.remove(&path) {
+                        Some(Value::Object(mut entry)) => {
+                            let ok = entry.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                            if ok {
+                                match entry.remove("val") {
+                                    Some(val) => Ok(val),
+                                    None => Err(LoadError::InvalidJson(format!(
+                                        "missing 'val' for option '{path}'"
+                                    ))),
+                                }
+                            } else if entry
+                                .get("missing")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false)
+                            {
+                                Err(LoadError::MissingAttribute(format!(
+                                    "attribute '{path}' does not exist"
+                                )))
+                            } else {
+                                // Only this single option threw an error; run a
+                                // targeted eval to capture Nix's exact error text.
+                                self.eval_option(&path)
+                            }
+                        }
+                        Some(other) => Err(LoadError::InvalidJson(format!(
+                            "unexpected batch entry for '{path}': {other}"
+                        ))),
+                        None => Err(LoadError::MissingAttribute(format!(
+                            "attribute '{path}' missing from batch result"
+                        ))),
+                    };
+                    results.insert(path, outcome);
+                }
+            }
+            Ok(other) => {
+                let err = LoadError::InvalidJson(format!(
+                    "expected a JSON object from batched eval, got {other}"
+                ));
+                for path in valid_paths {
+                    results.insert(path, Err(err.clone()));
+                }
+            }
+            Err(
+                err @ (LoadError::NixNotFound | LoadError::MissingAttribute(_) | LoadError::Io(_)),
+            ) => {
+                for path in valid_paths {
+                    results.insert(path, Err(err.clone()));
+                }
+            }
+            Err(_) => {
+                // Rare: e.g. `abort` or uncatchable error inside one option.
+                // Fall back to per-option eval so healthy rules still succeed.
+                for path in valid_paths {
+                    results.insert(path.clone(), self.eval_option(&path));
+                }
+            }
+        }
+        results
+    }
+}
+
+/// Builds a pure Nix `--apply` function that reads each validated option path
+/// from `cfg` inside `builtins.tryEval` and forces JSON-serializability.
+fn build_batch_apply_expr(paths: &[String]) -> String {
+    let mut expr = String::from(
+        "cfg: let readPath = parts: let step = cur: rem: if rem == [] then { ok = true; val = cur; } else if builtins.isAttrs cur && builtins.hasAttr (builtins.head rem) cur then step (builtins.getAttr (builtins.head rem) cur) (builtins.tail rem) else { ok = false; missing = true; }; res = builtins.tryEval (let r = step cfg parts; in if r.ok then let _ = builtins.toJSON r.val; in r else r); in if res.success then res.value else { ok = false; missing = false; }; in { ",
+    );
+    for path in paths {
+        expr.push('"');
+        expr.push_str(path);
+        expr.push_str("\" = readPath [ ");
+        for seg in path.split('.') {
+            expr.push('"');
+            expr.push_str(seg);
+            expr.push_str("\" ");
+        }
+        expr.push_str("]; ");
+    }
+    expr.push('}');
+    expr
 }
 
 /// Returns the names of the NixOS configurations in a flake, that is, the
@@ -467,5 +591,21 @@ mod tests {
                 "nix exited with exit status: 1 and printed no error message".to_string()
             )
         );
+    }
+
+    #[test]
+    fn batch_apply_expr_encodes_every_path_and_segment() {
+        let expr = build_batch_apply_expr(&[
+            "services.openssh.enable".to_string(),
+            "nix.settings.trusted-users".to_string(),
+        ]);
+        assert!(expr.contains("builtins.tryEval"));
+        assert!(expr.contains("builtins.toJSON"));
+        assert!(expr.contains(
+            "\"services.openssh.enable\" = readPath [ \"services\" \"openssh\" \"enable\" ];"
+        ));
+        assert!(expr.contains(
+            "\"nix.settings.trusted-users\" = readPath [ \"nix\" \"settings\" \"trusted-users\" ];"
+        ));
     }
 }
