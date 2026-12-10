@@ -169,7 +169,7 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
         0
     };
 
-    let content_h = logo_h + 1 + 1 + 3 + presets_h + error_h + hosts_h;
+    let content_h = logo_h + 1 + 3 + presets_h + error_h + hosts_h;
     let top_pad = body.height.saturating_sub(content_h) / 3;
     let col = Rect {
         x: body.x + body.width.saturating_sub(col_w) / 2,
@@ -182,8 +182,7 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(logo_h),
-            Constraint::Length(1), // compact tagline tucked directly beneath the blade
-            Constraint::Length(1), // clean 1-row breathing space
+            Constraint::Length(1), // clean 1-row breathing space below the logo
             Constraint::Length(3), // crisp Mono Level 1 input box
             Constraint::Length(presets_h),
             Constraint::Length(error_h),
@@ -194,20 +193,7 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
     // 1. Hero banner logo (proportioned slightly narrower than the input box)
     draw_hero_logo(frame, app, rows[0], banner_max_cols, max_logo_rows);
 
-    // 2. Crisp, readable tagline tucked cleanly beneath the banner
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled("read-only", Style::default().fg(theme.muted)),
-            Span::styled(" · ", theme.border_style()),
-            Span::styled("nix eval", Style::default().fg(theme.muted)),
-            Span::styled(" · ", theme.border_style()),
-            Span::styled("16 security checks", Style::default().fg(theme.muted)),
-        ]))
-        .alignment(Alignment::Center),
-        rows[1],
-    );
-
-    // 3. Level 1 single-line flake input panel (anchors cleanly over transparent terminals)
+    // 2. Level 1 single-line flake input panel (anchors cleanly over transparent terminals)
     let input_focused =
         app.setup_focus == SetupFocus::FlakeInput && !app.show_help && app.export_modal.is_none();
     let input_border_style = if input_focused {
@@ -234,8 +220,8 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
         .border_type(BorderType::Plain)
         .border_style(input_border_style)
         .title_top(input_title);
-    let inner = input_block.inner(rows[3]);
-    frame.render_widget(input_block, rows[3]);
+    let inner = input_block.inner(rows[2]);
+    frame.render_widget(input_block, rows[2]);
 
     let prompt_w: u16 = 3; // " ▸ "
     let field_w = inner.width.saturating_sub(prompt_w.saturating_add(1));
@@ -280,20 +266,20 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
             frame.set_cursor_position((cx, field_rect.y));
         }
     }
-    app.areas.flake_input = rows[3];
+    app.areas.flake_input = rows[2];
 
-    // 4. Detected local flakes (or quiet usage examples when none detected)
-    if rows[4].height > 0 {
-        let mut x = rows[4].x.saturating_add(1);
-        let y = rows[4].y;
-        let max_x = rows[4].x.saturating_add(rows[4].width);
+    // 3. Detected local flakes (or quiet usage examples when none detected)
+    if rows[3].height > 0 {
+        let mut x = rows[3].x.saturating_add(1);
+        let y = rows[3].y;
+        let max_x = rows[3].x.saturating_add(rows[3].width);
 
         if has_presets {
             let label = "local  ";
             let lw = u16::try_from(label.len()).unwrap_or(7);
             frame.render_widget(
                 Paragraph::new(Span::styled(label, theme.label_style())),
-                Rect::new(x, y, lw.min(rows[4].width), 1),
+                Rect::new(x, y, lw.min(rows[3].width), 1),
             );
             x = x.saturating_add(lw);
 
@@ -332,18 +318,18 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
         }
     }
 
-    // 5. Inline error message (§5.3: symbol + text + red)
+    // 4. Inline error message (§5.3: symbol + text + red)
     if let Some(error) = &app.setup_error {
         let err = Paragraph::new(Line::from(vec![
             Span::styled("✗ ", Style::default().fg(theme.error)),
             Span::styled(sanitize(error), Style::default().fg(theme.error)),
         ]))
         .wrap(Wrap { trim: true });
-        frame.render_widget(err, rows[5]);
+        frame.render_widget(err, rows[4]);
     }
 
-    // 6. Hosts list (clean borderless section with reverse-video selection §7.2)
-    if has_hosts && rows[6].height >= 2 {
+    // 5. Hosts list (clean borderless section with reverse-video selection §7.2)
+    if has_hosts && rows[5].height >= 2 {
         if app.loading_hosts {
             let spinner = spinner_frame(app.tick);
             frame.render_widget(
@@ -357,7 +343,7 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
                         theme.label_style(),
                     ),
                 ])),
-                Rect::new(rows[6].x, rows[6].y.saturating_add(1), rows[6].width, 1),
+                Rect::new(rows[5].x, rows[5].y.saturating_add(1), rows[5].width, 1),
             );
         } else {
             let list_focused = app.setup_focus == SetupFocus::HostList;
@@ -367,7 +353,7 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
                 .map(sanitize)
                 .unwrap_or_default();
 
-            let header_y = rows[6].y.saturating_add(1);
+            let header_y = rows[5].y.saturating_add(1);
             let header = Line::from(vec![
                 Span::styled(
                     format!("hosts ({})", app.hosts.len()),
@@ -383,16 +369,16 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
             ]);
             frame.render_widget(
                 Paragraph::new(header),
-                Rect::new(rows[6].x, header_y, rows[6].width, 1),
+                Rect::new(rows[5].x, header_y, rows[5].width, 1),
             );
 
             let list_y = header_y.saturating_add(1);
-            let list_h = rows[6]
+            let list_h = rows[5]
                 .y
-                .saturating_add(rows[6].height)
+                .saturating_add(rows[5].height)
                 .saturating_sub(list_y);
             if list_h > 0 {
-                let list_rect = Rect::new(rows[6].x, list_y, rows[6].width, list_h);
+                let list_rect = Rect::new(rows[5].x, list_y, rows[5].width, list_h);
                 let items: Vec<ListItem> = app
                     .hosts
                     .iter()
