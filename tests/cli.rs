@@ -267,6 +267,51 @@ fn audit_does_not_write_a_lock_file() {
 }
 
 #[test]
+fn profile_desktop_and_ignore_flags_skip_selected_rules() {
+    let dir = copy_flake("fake-flake", "profile_ignore");
+    let output = run_host(
+        &dir,
+        "hardened",
+        &[
+            "--format",
+            "json",
+            "--profile",
+            "desktop",
+            "--ignore",
+            "NIX-001,CONT-001",
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_text(&output));
+    let outcomes = json_outcomes(&output.stdout);
+    assert!(!outcomes.contains_key("FW-003"));
+    assert!(!outcomes.contains_key("AUDIT-001"));
+    assert!(!outcomes.contains_key("NIX-001"));
+    assert!(!outcomes.contains_key("CONT-001"));
+    assert!(outcomes.contains_key("SSH-001"));
+}
+
+#[test]
+fn flakeaudit_toml_in_flake_dir_configures_profile_and_ignores() {
+    let dir = copy_flake("fake-flake", "toml_config");
+    fs::write(
+        dir.join(".flakeaudit.toml"),
+        "profile = \"desktop\"\nfail_on = \"critical\"\nignore = [\"SSH-001\"]\n",
+    )
+    .unwrap();
+
+    // `weak` normally fails SSH-001 (critical), NIX-001 (high), FW-002 (high),
+    // and errors on AUDIT-001 + KERNEL-003. With desktop profile (skips AUDIT-001
+    // and KERNEL-003), ignore SSH-001, and fail_on = critical, exit code is 0!
+    let output = run_host(&dir, "weak", &["--format", "json"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_text(&output));
+    let outcomes = json_outcomes(&output.stdout);
+    assert!(!outcomes.contains_key("SSH-001"));
+    assert!(!outcomes.contains_key("AUDIT-001"));
+    assert!(!outcomes.contains_key("KERNEL-003"));
+}
+
+#[test]
 #[ignore = "evaluates real nixpkgs; needs network, run with --ignored"]
 fn stock_nixos_host_has_no_unreadable_options() {
     let dir = copy_flake("nixos-flake", "stock_nixos");

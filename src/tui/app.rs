@@ -15,6 +15,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use ratatui::layout::Rect;
 use ratatui::widgets::ListState;
 
+use crate::config::{select_rules, AuditConfig, Profile};
 use crate::loader::{list_hosts, LoadError, Loader};
 use crate::model::{Finding, Outcome, Severity};
 use crate::report::{
@@ -259,6 +260,9 @@ pub struct App {
 
     // Results state
     pub fail_on: Severity,
+    pub profile: Profile,
+    pub profile_explicit: bool,
+    pub cli_ignore: Vec<String>,
     pub findings: Vec<Finding>,
     pub filter: Filter,
     pub search_query: String,
@@ -296,6 +300,24 @@ impl App {
         initial_host: Option<String>,
         fail_on: Severity,
     ) -> Self {
+        Self::with_config(
+            initial_flake,
+            initial_host,
+            fail_on,
+            Profile::Server,
+            false,
+            Vec::new(),
+        )
+    }
+
+    pub fn with_config(
+        initial_flake: Option<String>,
+        initial_host: Option<String>,
+        fail_on: Severity,
+        profile: Profile,
+        profile_explicit: bool,
+        cli_ignore: Vec<String>,
+    ) -> Self {
         let (worker_tx, worker_rx) = mpsc::channel();
         let presets = detect_local_flakes();
         let default_flake = initial_flake
@@ -325,6 +347,9 @@ impl App {
             progress_total: 0,
             audit_started_at: None,
             fail_on,
+            profile,
+            profile_explicit,
+            cli_ignore,
             findings: Vec::new(),
             filter: Filter::All,
             search_query: String::new(),
@@ -923,6 +948,17 @@ impl App {
                     false,
                 );
             }
+            KeyCode::Char('p') => {
+                self.profile = self.profile.toggle();
+                self.profile_explicit = true;
+                let flake = self.active_flake.clone();
+                let host = self.active_host.clone();
+                self.set_toast(
+                    format!("Switched to {} profile", self.profile.as_str()),
+                    false,
+                );
+                self.start_audit(flake, host);
+            }
             KeyCode::Char('r') => {
                 let flake = self.active_flake.clone();
                 let host = self.active_host.clone();
@@ -1101,6 +1137,22 @@ impl App {
             }
         };
 
+        let file_cfg = match AuditConfig::load_for_flake(&flake) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                self.set_toast(format!("Config warning: {err}"), true);
+                None
+            }
+        };
+        if !self.profile_explicit {
+            if let Some(p) = file_cfg.as_ref().and_then(|c| c.profile) {
+                self.profile = p;
+            }
+        }
+        let active_profile = self.profile;
+        let mut ignored = file_cfg.map(|c| c.ignore).unwrap_or_default();
+        ignored.extend(self.cli_ignore.iter().cloned());
+
         let job_id = self.start_new_job();
         let cancel = Arc::clone(&self.cancel_flag);
         self.active_flake = flake.clone();
@@ -1113,7 +1165,7 @@ impl App {
 
         let tx = self.worker_tx.clone();
         thread::spawn(move || {
-            let rules = all_rules();
+            let rules = select_rules(all_rules(), active_profile, &ignored);
             let findings = audit_with_progress(&loader, &rules, |progress| {
                 if cancel.load(Ordering::Relaxed) {
                     return false;

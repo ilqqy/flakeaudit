@@ -24,6 +24,7 @@ use ratatui::Terminal;
 use serde_json::Value;
 
 use crate::cli::EXIT_OK;
+use crate::config::Profile;
 use crate::model::Severity;
 
 pub mod app;
@@ -43,13 +44,23 @@ pub fn run_tui(
     initial_flake: Option<String>,
     initial_host: Option<String>,
     fail_on: Severity,
+    profile: Profile,
+    profile_explicit: bool,
+    cli_ignore: Vec<String>,
 ) -> Result<u8> {
     // Detect monitor refresh rate before entering raw mode so the startup
     // animation paces cleanly at native display Hz (e.g. 60/144/240Hz).
     let intro_frame_dur = detect_frame_duration();
 
     let mut guard = TerminalGuard::enter()?;
-    let mut app = App::new(initial_flake, initial_host, fail_on);
+    let mut app = App::with_config(
+        initial_flake,
+        initial_host,
+        fail_on,
+        profile,
+        profile_explicit,
+        cli_ignore,
+    );
 
     if supports_kitty_graphics() && kitty_transmit_logo(&mut io::stdout()).is_ok() {
         app.kitty_graphics = true;

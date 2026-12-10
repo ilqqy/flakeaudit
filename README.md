@@ -61,7 +61,7 @@ The Cargo binary is `target/release/flakeaudit`.
 ## Usage
 
 ```text
-flakeaudit [--flake <FLAKE>] [--host <HOST>] [--format <FORMAT>] [--fail-on <SEVERITY>] [--tui]
+flakeaudit [--flake <FLAKE>] [--host <HOST>] [--format <FORMAT>] [--fail-on <SEVERITY>] [--profile <PROFILE>] [--ignore <RULE_ID,...>] [--tui]
 ```
 
 | Flag | Default | Meaning |
@@ -70,15 +70,30 @@ flakeaudit [--flake <FLAKE>] [--host <HOST>] [--format <FORMAT>] [--fail-on <SEV
 | `--host` | none | Host to audit, a name under `nixosConfigurations`. Without it, launches the interactive TUI in a terminal (or lists hosts when piped/non-interactive). |
 | `--format` | `terminal` | Report format: `terminal`, `json` or `markdown`. |
 | `--fail-on` | `low` | Lowest severity that makes the exit code nonzero: `low`, `medium`, `high` or `critical`. |
+| `--profile` | `server` | Built-in rule profile: `server` (all 27 rules) or `desktop` (skips server-oriented checks `FW-003`, `USERS-001`, `KERNEL-003`, `SEC-001`, `AUDIT-001`). |
+| `--ignore` | none | Comma-separated or repeatable rule IDs to skip (e.g. `--ignore FW-003,NIX-001`). |
 | `--tui` | `false` | Launch the interactive terminal UI (also starts automatically when run in a terminal without `--host`). |
+
+### Configuration file (`.flakeaudit.toml`)
+
+Drop a `.flakeaudit.toml` in your flake directory (or current directory) to set defaults for both CLI and TUI runs:
+
+```toml
+profile = "desktop"
+fail_on = "high"
+ignore = ["NIX-001", "CONT-001"]
+```
+
+CLI flags always override `.flakeaudit.toml`, and `--ignore` merges with the file's `ignore` list.
 
 ### Interactive TUI
 
-Run `flakeaudit` in a terminal (or pass `--tui` with `--flake`/`--host`) to open the interactive interface:
+Run `flakeaudit` (or `nix run github:ilqqy/flakeaudit`) in a terminal to open the interactive interface:
 
 - Type, paste, or drag-and-drop a flake directory, `flake.nix` file, or flake reference (including `flake#host`).
 - Local flakes (`.`, `/etc/nixos`, `~/nixos`, etc.) are auto-detected for one-click / `Alt+1..9` selection.
-- Watch live per-option evaluation progress, filter findings by outcome (`1`–`5` / `Tab`), inspect full rationale and NixOS fixes, toggle `--fail-on` (`s`), re-run (`r`), switch hosts (`h`) or flakes (`f`), and export Markdown/JSON reports (`e`).
+- Batched `nix eval` evaluates all options in 1–2 rounds with per-option `tryEval` isolation.
+- Inspect the severity-weighted Security Score (`A+`..`F`), filter by outcome (`1`–`5` / `Tab`), live-search rules and options (`/`), copy the NixOS fix snippet straight to your clipboard (`y`), switch `server` / `desktop` profiles (`p`), toggle `--fail-on` (`s`), re-run (`r`), switch hosts (`h`) or flakes (`f`), and export Markdown/JSON reports (`e`).
 
 The report goes to standard output. Progress and the host list go to standard error, so they do not mix with a JSON report.
 
@@ -115,7 +130,7 @@ The flake reference must not be empty, start with `-`, contain `#`, or contain w
 
 ## Rules
 
-There are 16 rules, listed in the order reports use. A rule with "only if ... is true" is reported as not applicable when that option is `false`.
+There are 27 rules, listed in the order reports use. A rule with "only if ... is true" is reported as not applicable when that option is `false`.
 
 | ID | Severity | Checks | Option |
 | --- | --- | --- | --- |
@@ -127,13 +142,24 @@ There are 16 rules, listed in the order reports use. A rule with "only if ... is
 | FW-001 | high | The firewall is enabled. | `networking.firewall.enable` |
 | FW-002 | high | No risky TCP service ports are open on all interfaces. | `networking.firewall.allowedTCPPorts`, only if `networking.firewall.enable` is true |
 | FW-003 | low | The host does not answer ping. | `networking.firewall.allowPing`, only if `networking.firewall.enable` is true |
+| FW-004 | high | No open TCP port range covers a risky service port. | `networking.firewall.allowedTCPPortRanges`, only if `networking.firewall.enable` is true |
+| FW-005 | high | No risky UDP service ports are open on all interfaces. | `networking.firewall.allowedUDPPorts`, only if `networking.firewall.enable` is true |
 | SUDO-001 | high | sudo asks wheel members for a password. | `security.sudo.wheelNeedsPassword`, only if `security.sudo.enable` is true |
 | SUDO-002 | low | Only wheel members can run the sudo program. | `security.sudo.execWheelOnly`, only if `security.sudo.enable` is true |
+| SUDO-003 | high | sudo `extraRules` do not grant `NOPASSWD` to non-root users/groups. | `security.sudo.extraRules`, only if `security.sudo.enable` is true |
 | USERS-001 | low | User accounts are managed only by the configuration. | `users.mutableUsers` |
+| AUTH-001 | high | Graphical automatic login is disabled. | `services.displayManager.autoLogin.enable` |
 | NIX-001 | high | Only root is trusted by the Nix daemon. | `nix.settings.trusted-users` |
+| NIX-002 | high | No extra untrusted users are added via `extra-trusted-users`. | `nix.settings` |
+| NIX-003 | high | Nix build sandbox and store signature checks are enabled. | `nix.settings` |
 | KERNEL-001 | medium | Kernel addresses are hidden from unprivileged users (`kernel.kptr_restrict` is 1 or 2). | `boot.kernel.sysctl` |
-| KERNEL-002 | low | The kernel log is readable only by root (fails if `kernel.dmesg_restrict` is set to a value other than 1). | `boot.kernel.sysctl` |
+| KERNEL-002 | low | The kernel log is readable only by root (`kernel.dmesg_restrict`). | `boot.kernel.sysctl` |
 | KERNEL-003 | low | The running kernel cannot be replaced without a reboot. | `security.protectKernelImage` |
+| KERNEL-004 | medium | Unprivileged `ptrace` is restricted (`kernel.yama.ptrace_scope` >= 1). | `boot.kernel.sysctl` |
+| KERNEL-005 | medium | Unprivileged eBPF is disabled (`kernel.unprivileged_bpf_disabled` is 1 or 2). | `boot.kernel.sysctl` |
+| KERNEL-006 | low | IPv4 reverse-path filtering (`net.ipv4.conf.all.rp_filter`) is enabled. | `boot.kernel.sysctl` |
+| SEC-001 | medium | AppArmor mandatory access control is enabled. | `security.apparmor.enable` |
+| CONT-001 | medium | Rootful Docker daemon is not enabled. | `virtualisation.docker.enable` |
 | AUDIT-001 | medium | The audit daemon is enabled. | `security.auditd.enable` |
 
 Notes on specific rules:

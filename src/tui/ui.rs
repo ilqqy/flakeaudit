@@ -711,6 +711,7 @@ fn draw_results(frame: &mut Frame, app: &mut App, area: Rect) {
             ("↑/↓", "move"),
             ("/", "search"),
             ("y", "copy fix"),
+            ("p", "profile"),
             ("1-5", "filter"),
             ("J/K", "scroll"),
             ("s", "threshold"),
@@ -803,13 +804,15 @@ fn draw_filter_strip(frame: &mut Frame, app: &mut App, area: Rect) {
             }
         }
     } else {
-        let threshold = format!("fail-on: {} ", app.fail_on.as_str());
-        let tw = u16::try_from(threshold.chars().count()).unwrap_or(0);
-        if max_x.saturating_sub(x) > tw {
-            let rect = Rect::new(max_x.saturating_sub(tw), area.y, tw, 1);
+        let profile_name = app.profile.as_str();
+        let meta = format!("{profile_name} · fail-on: {} ", app.fail_on.as_str());
+        let mw = u16::try_from(meta.chars().count()).unwrap_or(0);
+        if max_x.saturating_sub(x) > mw {
+            let rect = Rect::new(max_x.saturating_sub(mw), area.y, mw, 1);
             frame.render_widget(
                 Paragraph::new(Line::from(vec![
-                    Span::styled("fail-on: ", theme.label_style()),
+                    Span::styled(profile_name, Style::default().fg(theme.primary)),
+                    Span::styled(" · fail-on: ", theme.label_style()),
                     Span::styled(
                         format!("{} ", app.fail_on.as_str()),
                         Style::default()
@@ -819,6 +822,24 @@ fn draw_filter_strip(frame: &mut Frame, app: &mut App, area: Rect) {
                 ])),
                 rect,
             );
+        } else {
+            let threshold = format!("fail-on: {} ", app.fail_on.as_str());
+            let tw = u16::try_from(threshold.chars().count()).unwrap_or(0);
+            if max_x.saturating_sub(x) > tw {
+                let rect = Rect::new(max_x.saturating_sub(tw), area.y, tw, 1);
+                frame.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        Span::styled("fail-on: ", theme.label_style()),
+                        Span::styled(
+                            format!("{} ", app.fail_on.as_str()),
+                            Style::default()
+                                .fg(severity_color(app.fail_on, theme))
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                    ])),
+                    rect,
+                );
+            }
         }
     }
 }
@@ -1230,7 +1251,7 @@ fn draw_export_modal(frame: &mut Frame, modal: &ExportModal, theme: Theme, area:
 }
 
 fn draw_help_modal(frame: &mut Frame, theme: Theme, area: Rect) {
-    let popup = centered_rect(64, 19, area);
+    let popup = centered_rect(64, 20, area);
     render_scrim(frame, popup);
     frame.render_widget(Clear, popup);
     render_shadow(frame, popup, area);
@@ -1260,6 +1281,7 @@ fn draw_help_modal(frame: &mut Frame, theme: Theme, area: Rect) {
         ("/", "Live search rules / options"),
         ("y", "Copy NixOS fix snippet to clipboard"),
         ("1..5  Tab", "Filter All / Fail / Error / Pass / N/A"),
+        ("p", "Toggle server / desktop rule profile"),
         ("s", "Cycle --fail-on severity threshold"),
         ("r", "Re-run audit on current host"),
         ("h  /  f", "Switch host / change flake"),

@@ -12,6 +12,7 @@ use std::io::{self, IsTerminal, Write};
 use anyhow::{bail, Context, Result};
 use clap::{Parser, ValueEnum};
 
+use crate::config::{select_rules, AuditConfig, Profile};
 use crate::loader::{list_hosts, Loader};
 use crate::model::{Finding, Outcome, Severity};
 use crate::report::{render_json, render_markdown, render_terminal, Report};
@@ -47,9 +48,19 @@ pub struct Args {
     pub format: Format,
 
     /// Lowest severity that makes the exit code nonzero: low, medium, high
-    /// or critical.
-    #[arg(long, value_name = "SEVERITY", default_value = "low", value_parser = parse_severity)]
-    pub fail_on: Severity,
+    /// or critical. Overrides `fail_on` in `.flakeaudit.toml`.
+    #[arg(long, value_name = "SEVERITY", value_parser = parse_severity)]
+    pub fail_on: Option<Severity>,
+
+    /// Built-in rule profile (`server` runs every rule; `desktop` skips
+    /// server-only checks). Overrides `profile` in `.flakeaudit.toml`.
+    #[arg(long, value_enum)]
+    pub profile: Option<Profile>,
+
+    /// Rule IDs to skip (comma-separated or repeatable, e.g. `--ignore FW-003,USERS-001`).
+    /// Merged with `ignore` in `.flakeaudit.toml`.
+    #[arg(long, value_name = "RULE_ID", value_delimiter = ',')]
+    pub ignore: Vec<String>,
 
     /// Launch the interactive terminal UI (also starts automatically when run
     /// in a terminal without `--host`).
@@ -78,6 +89,18 @@ pub fn run(args: &Args) -> Result<u8> {
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     let auto_tui = interactive && args.host.is_none() && args.format == Format::Terminal;
 
+    let file_cfg = AuditConfig::load_for_flake(&args.flake)?;
+    let effective_fail_on = args
+        .fail_on
+        .or_else(|| file_cfg.as_ref().and_then(|c| c.fail_on))
+        .unwrap_or(Severity::Low);
+    let effective_profile = args
+        .profile
+        .or_else(|| file_cfg.as_ref().and_then(|c| c.profile))
+        .unwrap_or(Profile::Server);
+    let mut effective_ignore = file_cfg.map(|c| c.ignore).unwrap_or_default();
+    effective_ignore.extend(args.ignore.iter().cloned());
+
     if args.tui || auto_tui {
         if !interactive {
             bail!("--tui requires an interactive terminal");
@@ -87,7 +110,14 @@ pub fn run(args: &Args) -> Result<u8> {
         } else {
             None
         };
-        return run_tui(initial_flake, args.host.clone(), args.fail_on);
+        return run_tui(
+            initial_flake,
+            args.host.clone(),
+            effective_fail_on,
+            effective_profile,
+            args.profile.is_some(),
+            args.ignore.clone(),
+        );
     }
 
     // Validate the host name before running Nix, so invalid arguments fail
@@ -121,13 +151,17 @@ pub fn run(args: &Args) -> Result<u8> {
         );
     }
 
+    let rules = select_rules(all_rules(), effective_profile, &effective_ignore);
+
     // Progress goes to standard error so it never mixes with a JSON report.
     let _ = writeln!(
         io::stderr(),
-        "flakeaudit: auditing host {host:?}, one `nix eval` per option..."
+        "flakeaudit: auditing host {host:?} (profile: {}, {} rules)...",
+        effective_profile.as_str(),
+        rules.len()
     );
-    let findings = audit(&loader, &all_rules());
-    let code = exit_code(&findings, args.fail_on);
+    let findings = audit(&loader, &rules);
+    let code = exit_code(&findings, effective_fail_on);
 
     let report = Report {
         flake: args.flake.clone(),
@@ -245,7 +279,9 @@ mod tests {
         assert_eq!(args.flake, ".");
         assert_eq!(args.host, None);
         assert_eq!(args.format, Format::Terminal);
-        assert_eq!(args.fail_on, Severity::Low);
+        assert_eq!(args.fail_on, None);
+        assert_eq!(args.profile, None);
+        assert!(args.ignore.is_empty());
         assert!(!args.tui);
     }
 
@@ -267,17 +303,24 @@ mod tests {
             "json",
             "--fail-on",
             "high",
+            "--profile",
+            "desktop",
+            "--ignore",
+            "FW-003,USERS-001",
         ])
         .unwrap();
         assert_eq!(args.flake, "/etc/nixos");
         assert_eq!(args.host.as_deref(), Some("web01"));
         assert_eq!(args.format, Format::Json);
-        assert_eq!(args.fail_on, Severity::High);
+        assert_eq!(args.fail_on, Some(Severity::High));
+        assert_eq!(args.profile, Some(Profile::Desktop));
+        assert_eq!(args.ignore, vec!["FW-003", "USERS-001"]);
     }
 
     #[test]
     fn rejects_unknown_values() {
         assert!(Args::try_parse_from(["flakeaudit", "--fail-on", "severe"]).is_err());
         assert!(Args::try_parse_from(["flakeaudit", "--format", "html"]).is_err());
+        assert!(Args::try_parse_from(["flakeaudit", "--profile", "laptop"]).is_err());
     }
 }
