@@ -61,18 +61,40 @@ The Cargo binary is `target/release/flakeaudit`.
 ## Usage
 
 ```text
-flakeaudit [--flake <FLAKE>] [--host <HOST>] [--format <FORMAT>] [--fail-on <SEVERITY>] [--profile <PROFILE>] [--ignore <RULE_ID,...>] [--tui]
+flakeaudit [--flake <FLAKE>] [--host <HOST> | --all-hosts] [--format <FORMAT>] [--fail-on <SEVERITY>] [--profile <PROFILE>] [--ignore <RULE_ID,...>] [--tui]
 ```
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--flake` | `.` | Flake to audit: a path such as `.` or `/etc/nixos`, or a flake reference such as `github:owner/repo`. |
 | `--host` | none | Host to audit, a name under `nixosConfigurations`. Without it, launches the interactive TUI in a terminal (or lists hosts when piped/non-interactive). |
-| `--format` | `terminal` | Report format: `terminal`, `json` or `markdown`. |
+| `--all-hosts` | `false` | Audit every host under `nixosConfigurations` in one run and exit with the worst status. |
+| `--format` | `terminal` | Report format: `terminal`, `json`, `markdown`, `nix` (hardening module), or `sarif` (SARIF 2.1.0 for GitHub Code Scanning). |
 | `--fail-on` | `low` | Lowest severity that makes the exit code nonzero: `low`, `medium`, `high` or `critical`. |
-| `--profile` | `server` | Built-in rule profile: `server` (all 27 rules) or `desktop` (skips server-oriented checks `FW-003`, `USERS-001`, `KERNEL-003`, `SEC-001`, `AUDIT-001`). |
+| `--profile` | `server` | Built-in rule profile: `server` (all 29 rules) or `desktop` (skips server-oriented checks `FW-003`, `USERS-001`, `KERNEL-003`, `SEC-001`, `AUDIT-001`). |
 | `--ignore` | none | Comma-separated or repeatable rule IDs to skip (e.g. `--ignore FW-003,NIX-001`). |
 | `--tui` | `false` | Launch the interactive terminal UI (also starts automatically when run in a terminal without `--host`). |
+
+### Nix flake check integration (`lib.mkAuditCheck`)
+
+Add `flakeaudit` directly to `checks.<system>` so `nix flake check` audits your host hermetically inside the Nix sandbox:
+
+```nix
+{
+  inputs.flakeaudit.url = "github:ilqqy/flakeaudit";
+
+  outputs = { self, nixpkgs, flakeaudit, ... }: {
+    checks.x86_64-linux.security-audit = flakeaudit.lib.mkAuditCheck {
+      pkgs = nixpkgs.legacyPackages.x86_64-linux;
+      host = "my-host";
+      nixosConfiguration = self.nixosConfigurations.my-host;
+      profile = "desktop"; # or "server"
+      failOn = "high";
+      ignore = [ "NIX-001" ];
+    };
+  };
+}
+```
 
 ### Configuration file (`.flakeaudit.toml`)
 
@@ -93,7 +115,7 @@ Run `flakeaudit` (or `nix run github:ilqqy/flakeaudit`) in a terminal to open th
 - Type, paste, or drag-and-drop a flake directory, `flake.nix` file, or flake reference (including `flake#host`).
 - Local flakes (`.`, `/etc/nixos`, `~/nixos`, etc.) are auto-detected for one-click / `Alt+1..9` selection.
 - Batched `nix eval` evaluates all options in 1–2 rounds with per-option `tryEval` isolation.
-- Inspect the severity-weighted Security Score (`A+`..`F`), filter by outcome (`1`–`5` / `Tab`), live-search rules and options (`/`), copy the NixOS fix snippet straight to your clipboard (`y`), switch `server` / `desktop` profiles (`p`), toggle `--fail-on` (`s`), re-run (`r`), switch hosts (`h`) or flakes (`f`), and export Markdown/JSON reports (`e`).
+- Inspect the severity-weighted Security Score (`A+`..`F`), audit all hosts at once (`a`), filter by outcome (`1`–`5` / `Tab`), live-search rules and options (`/`), copy the NixOS fix snippet straight to your clipboard (`y`), switch `server` / `desktop` profiles (`p`), toggle `--fail-on` (`s`), re-run (`r`), switch hosts (`h`) or flakes (`f`), and export Markdown, JSON, `hardening.nix`, or SARIF reports (`e`).
 
 The report goes to standard output. Progress and the host list go to standard error, so they do not mix with a JSON report.
 
@@ -130,7 +152,7 @@ The flake reference must not be empty, start with `-`, contain `#`, or contain w
 
 ## Rules
 
-There are 27 rules, listed in the order reports use. A rule with "only if ... is true" is reported as not applicable when that option is `false`.
+There are 29 rules, listed in the order reports use. A rule with "only if ... is true" is reported as not applicable when that option is `false`.
 
 | ID | Severity | Checks | Option |
 | --- | --- | --- | --- |
@@ -148,6 +170,8 @@ There are 27 rules, listed in the order reports use. A rule with "only if ... is
 | SUDO-002 | low | Only wheel members can run the sudo program. | `security.sudo.execWheelOnly`, only if `security.sudo.enable` is true |
 | SUDO-003 | high | sudo `extraRules` do not grant `NOPASSWD` to non-root users/groups. | `security.sudo.extraRules`, only if `security.sudo.enable` is true |
 | USERS-001 | low | User accounts are managed only by the configuration. | `users.mutableUsers` |
+| USERS-002 | critical | No plaintext user passwords (`password` / `initialPassword`) are stored in `/nix/store`. | `users.users` (boolean projection) |
+| SECRET-001 | high | No secret-like values (`*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_API_KEY`) are exposed in `environment.variables`. | `environment.variables` (key-only projection) |
 | AUTH-001 | high | Graphical automatic login is disabled. | `services.displayManager.autoLogin.enable` |
 | NIX-001 | high | Only root is trusted by the Nix daemon. | `nix.settings.trusted-users` |
 | NIX-002 | high | No extra untrusted users are added via `extra-trusted-users`. | `nix.settings` |

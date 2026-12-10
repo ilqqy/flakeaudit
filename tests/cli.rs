@@ -335,6 +335,58 @@ fn all_hosts_audits_every_host_and_exits_with_worst_status() {
 }
 
 #[test]
+fn sarif_and_nix_formats_produce_valid_outputs() {
+    let dir = copy_flake("fake-flake", "sarif_and_nix");
+
+    let sarif_out = run_host(&dir, "weak", &["--format", "sarif"]);
+    assert_eq!(
+        sarif_out.status.code(),
+        Some(1),
+        "{}",
+        stderr_text(&sarif_out)
+    );
+    let sarif: Value = serde_json::from_slice(&sarif_out.stdout).unwrap();
+    assert_eq!(sarif["version"], "2.1.0");
+    assert!(!sarif["runs"][0]["results"].as_array().unwrap().is_empty());
+
+    let nix_out = run_host(&dir, "weak", &["--format", "nix"]);
+    assert_eq!(nix_out.status.code(), Some(1), "{}", stderr_text(&nix_out));
+    let nix_text = stdout_text(&nix_out);
+    assert!(nix_text.contains("{ ... }:\n{"));
+    assert!(nix_text.contains("SSH-001"));
+    assert!(nix_text.contains("NIX-001"));
+}
+
+#[test]
+fn eval_json_runs_hermetic_audit_without_nix() {
+    let dir = TempDir::new("eval_json");
+    let json_file = dir.join("snapshot.json");
+    fs::write(
+        &json_file,
+        r#"{
+            "services.openssh.enable": { "ok": true, "val": false },
+            "networking.firewall.enable": { "ok": true, "val": false }
+        }"#,
+    )
+    .unwrap();
+
+    let output = run(&[
+        "--eval-json",
+        json_file.to_str().unwrap(),
+        "--host",
+        "sandbox-box",
+        "--profile",
+        "desktop",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr_text(&output));
+    let outcomes = json_outcomes(&output.stdout);
+    assert_eq!(outcomes["SSH-001"], "not_applicable");
+    assert_eq!(outcomes["FW-001"], "fail");
+}
+
+#[test]
 #[ignore = "evaluates real nixpkgs; needs network, run with --ignored"]
 fn stock_nixos_host_has_no_unreadable_options() {
     let dir = copy_flake("nixos-flake", "stock_nixos");

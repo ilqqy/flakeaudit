@@ -7,20 +7,23 @@
 //! - 3: nothing failed, but a rule at or above `--fail-on` could not be
 //!   checked. An unreadable setting is never treated as a pass.
 
+use std::fs;
 use std::io::{self, IsTerminal, Write};
+use std::path::PathBuf;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, ValueEnum};
+use serde_json::Value;
 
 use crate::config::{select_rules, AuditConfig, Profile};
-use crate::loader::{list_hosts, Loader};
+use crate::loader::{list_hosts, LoadError, Loader};
 use crate::model::{Finding, Outcome, Severity};
 use crate::report::{
-    count, render_json, render_markdown, render_nix_module, render_terminal, sanitize,
-    security_score, Report,
+    count, render_json, render_markdown, render_nix_module, render_sarif, render_sarif_multi,
+    render_terminal, sanitize, security_score, Report,
 };
 use crate::rules::all_rules;
-use crate::runner::audit;
+use crate::runner::{audit, run_rules, Values};
 use crate::tui::run_tui;
 
 pub const EXIT_OK: u8 = 0;
@@ -69,6 +72,11 @@ pub struct Args {
     #[arg(long, value_name = "RULE_ID", value_delimiter = ',')]
     pub ignore: Vec<String>,
 
+    /// Audit pre-evaluated NixOS option JSON directly without invoking `nix`
+    /// (used by `lib.mkAuditCheck` inside the pure Nix flake check sandbox).
+    #[arg(long, value_name = "FILE", hide = true)]
+    pub eval_json: Option<PathBuf>,
+
     /// Launch the interactive terminal UI (also starts automatically when run
     /// in a terminal without `--host`).
     #[arg(long)]
@@ -81,6 +89,7 @@ pub enum Format {
     Json,
     Markdown,
     Nix,
+    Sarif,
 }
 
 /// Parses `--fail-on`. The error text is shown by clap.
@@ -95,8 +104,11 @@ fn parse_severity(text: &str) -> Result<Severity, String> {
 /// and returns the exit code. An `Err` means the audit could not run.
 pub fn run(args: &Args) -> Result<u8> {
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
-    let auto_tui =
-        interactive && args.host.is_none() && !args.all_hosts && args.format == Format::Terminal;
+    let auto_tui = interactive
+        && args.host.is_none()
+        && !args.all_hosts
+        && args.eval_json.is_none()
+        && args.format == Format::Terminal;
 
     let file_cfg = AuditConfig::load_for_flake(&args.flake)?;
     let effective_fail_on = args
@@ -109,6 +121,71 @@ pub fn run(args: &Args) -> Result<u8> {
         .unwrap_or(Profile::Server);
     let mut effective_ignore = file_cfg.map(|c| c.ignore).unwrap_or_default();
     effective_ignore.extend(args.ignore.iter().cloned());
+
+    if let Some(json_path) = &args.eval_json {
+        let raw = fs::read_to_string(json_path)
+            .with_context(|| format!("could not read {}", json_path.display()))?;
+        let parsed: Value = serde_json::from_str(&raw)
+            .with_context(|| format!("invalid JSON in {}", json_path.display()))?;
+        let Some(obj) = parsed.as_object() else {
+            bail!("--eval-json expects a JSON object mapping option paths to values");
+        };
+        let mut values = Values::new();
+        for (path, val) in obj {
+            // Supports either `{ ok, val, missing }` envelopes from mkAuditCheck
+            // or raw option values directly.
+            if let Some(entry) = val.as_object() {
+                if let Some(ok) = entry.get("ok").and_then(Value::as_bool) {
+                    if ok {
+                        if let Some(inner) = entry.get("val") {
+                            values.insert(path.clone(), Ok(inner.clone()));
+                        } else {
+                            values.insert(
+                                path.clone(),
+                                Err(LoadError::InvalidJson(format!("missing val for {path}"))),
+                            );
+                        }
+                    } else if entry
+                        .get("missing")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                    {
+                        values.insert(
+                            path.clone(),
+                            Err(LoadError::MissingAttribute(format!(
+                                "attribute '{path}' does not exist"
+                            ))),
+                        );
+                    } else {
+                        values.insert(
+                            path.clone(),
+                            Err(LoadError::EvalFailed(format!(
+                                "could not evaluate '{path}'"
+                            ))),
+                        );
+                    }
+                    continue;
+                }
+            }
+            values.insert(path.clone(), Ok(val.clone()));
+        }
+        let host = args.host.clone().unwrap_or_else(|| "host".to_string());
+        let rules = select_rules(all_rules(), effective_profile, &effective_ignore);
+        let findings = run_rules(&rules, &values);
+        let code = exit_code(&findings, effective_fail_on);
+        let report = Report {
+            flake: args.flake.clone(),
+            host,
+            findings,
+        };
+        let text = render_single_report(&report, args.format);
+        let mut stdout = io::stdout().lock();
+        stdout
+            .write_all(text.as_bytes())
+            .and_then(|()| stdout.flush())
+            .context("could not write the report")?;
+        return Ok(code);
+    }
 
     if args.tui || auto_tui {
         if !interactive {
@@ -212,12 +289,7 @@ pub fn run(args: &Args) -> Result<u8> {
         host: host.to_string(),
         findings,
     };
-    let text = match args.format {
-        Format::Terminal => render_terminal(&report),
-        Format::Json => render_json(&report),
-        Format::Markdown => render_markdown(&report),
-        Format::Nix => render_nix_module(&report),
-    };
+    let text = render_single_report(&report, args.format);
     // write_all + flush instead of print!: print! panics when the reader has
     // gone away (for example `flakeaudit ... | head -1`), and flush catches
     // write errors (such as ENOSPC) that stay hidden in the stdout buffer.
@@ -364,6 +436,17 @@ fn render_multi_report(
             }
             out
         }
+        Format::Sarif => render_sarif_multi(reports),
+    }
+}
+
+fn render_single_report(report: &Report, format: Format) -> String {
+    match format {
+        Format::Terminal => render_terminal(report),
+        Format::Json => render_json(report),
+        Format::Markdown => render_markdown(report),
+        Format::Nix => render_nix_module(report),
+        Format::Sarif => render_sarif(report),
     }
 }
 

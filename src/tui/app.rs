@@ -20,7 +20,7 @@ use crate::loader::{list_hosts, LoadError, Loader};
 use crate::model::{Finding, Outcome, Severity};
 use crate::report::{
     count, display_order, outcome_message, render_json, render_markdown, render_nix_module,
-    security_score, Counts, Report, SecurityScore,
+    render_sarif, security_score, Counts, Report, SecurityScore,
 };
 use crate::rules::all_rules;
 use crate::runner::{audit_with_progress, AuditProgress};
@@ -112,13 +112,15 @@ pub enum ExportFormat {
     Markdown,
     Json,
     Nix,
+    Sarif,
 }
 
 impl ExportFormat {
-    pub const ALL: [ExportFormat; 3] = [
+    pub const ALL: [ExportFormat; 4] = [
         ExportFormat::Markdown,
         ExportFormat::Json,
         ExportFormat::Nix,
+        ExportFormat::Sarif,
     ];
 
     pub fn extension(self) -> &'static str {
@@ -126,6 +128,7 @@ impl ExportFormat {
             ExportFormat::Markdown => "md",
             ExportFormat::Json => "json",
             ExportFormat::Nix => "nix",
+            ExportFormat::Sarif => "sarif",
         }
     }
 
@@ -133,7 +136,8 @@ impl ExportFormat {
         match self {
             ExportFormat::Markdown => "Markdown",
             ExportFormat::Json => "JSON",
-            ExportFormat::Nix => "Nix module",
+            ExportFormat::Nix => "Nix",
+            ExportFormat::Sarif => "SARIF",
         }
     }
 
@@ -141,7 +145,8 @@ impl ExportFormat {
         match self {
             ExportFormat::Markdown => ExportFormat::Json,
             ExportFormat::Json => ExportFormat::Nix,
-            ExportFormat::Nix => ExportFormat::Markdown,
+            ExportFormat::Nix => ExportFormat::Sarif,
+            ExportFormat::Sarif => ExportFormat::Markdown,
         }
     }
 }
@@ -1220,6 +1225,7 @@ impl App {
                     ExportFormat::Markdown => render_markdown(&report),
                     ExportFormat::Json => render_json(&report),
                     ExportFormat::Nix => render_nix_module(&report),
+                    ExportFormat::Sarif => render_sarif(&report),
                 };
                 match fs::write(&path, content) {
                     Ok(()) => {
@@ -1789,6 +1795,8 @@ mod tests {
         assert_eq!(modal.path, "flakeaudit-web01.json");
         modal.toggle_format("web01");
         assert_eq!(modal.path, "flakeaudit-web01.nix");
+        modal.toggle_format("web01");
+        assert_eq!(modal.path, "flakeaudit-web01.sarif");
         modal.toggle_format("web01");
         assert_eq!(modal.path, "flakeaudit-web01.md");
     }
