@@ -36,6 +36,8 @@ pub enum Screen {
     Auditing,
     /// Two-pane findings dashboard.
     Results,
+    /// Multi-host overview table after auditing every host in a flake.
+    AllHosts,
 }
 
 /// Which widget on the Setup screen has keyboard focus.
@@ -209,6 +211,7 @@ pub struct LayoutAreas {
     pub flake_input: Rect,
     pub preset_chips: Vec<(Rect, String)>,
     pub host_list: Rect,
+    pub all_hosts_list: Rect,
     pub filter_tabs: Vec<(Rect, Filter)>,
     pub findings_list: Rect,
     pub details_pane: Rect,
@@ -231,6 +234,11 @@ pub enum WorkerEvent {
         flake: String,
         host: String,
         findings: Vec<Finding>,
+    },
+    AllHostsFinished {
+        job_id: u64,
+        flake: String,
+        reports: Vec<Report>,
     },
 }
 
@@ -274,6 +282,8 @@ pub struct App {
     pub profile_explicit: bool,
     pub cli_ignore: Vec<String>,
     pub findings: Vec<Finding>,
+    pub all_host_reports: Vec<Report>,
+    pub all_hosts_state: ListState,
     pub filter: Filter,
     pub search_query: String,
     pub search_active: bool,
@@ -361,6 +371,8 @@ impl App {
             profile_explicit,
             cli_ignore,
             findings: Vec::new(),
+            all_host_reports: Vec::new(),
+            all_hosts_state: ListState::default(),
             filter: Filter::All,
             search_query: String::new(),
             search_active: false,
@@ -536,6 +548,24 @@ impl App {
                     self.select_first_filtered();
                     self.screen = Screen::Results;
                 }
+                WorkerEvent::AllHostsFinished {
+                    job_id,
+                    flake,
+                    reports,
+                } => {
+                    if job_id != self.active_job_id {
+                        continue;
+                    }
+                    self.active_flake = flake;
+                    self.all_host_reports = reports;
+                    if self.all_host_reports.is_empty() {
+                        self.all_hosts_state.select(None);
+                        self.screen = Screen::Setup;
+                    } else {
+                        self.all_hosts_state.select(Some(0));
+                        self.screen = Screen::AllHosts;
+                    }
+                }
             }
         }
     }
@@ -574,6 +604,7 @@ impl App {
             Screen::Setup => self.handle_setup_key(key),
             Screen::Auditing => self.handle_auditing_key(key),
             Screen::Results => self.handle_results_key(key),
+            Screen::AllHosts => self.handle_all_hosts_key(key),
         }
     }
 
@@ -673,6 +704,21 @@ impl App {
                         }
                     }
                 }
+                Screen::AllHosts => {
+                    if rect_contains(self.areas.all_hosts_list, col, row)
+                        && !self.all_host_reports.is_empty()
+                    {
+                        let idx = self.all_hosts_state.offset()
+                            + usize::from(row - self.areas.all_hosts_list.y);
+                        if idx < self.all_host_reports.len() {
+                            let already = self.all_hosts_state.selected() == Some(idx);
+                            self.all_hosts_state.select(Some(idx));
+                            if already {
+                                self.open_selected_all_host_report();
+                            }
+                        }
+                    }
+                }
                 Screen::Auditing => {}
             },
             MouseEventKind::ScrollDown => match self.screen {
@@ -688,6 +734,9 @@ impl App {
                         self.select_next_finding();
                     }
                 }
+                Screen::AllHosts => {
+                    self.select_next_all_host();
+                }
                 Screen::Auditing => {}
             },
             MouseEventKind::ScrollUp => match self.screen {
@@ -702,6 +751,9 @@ impl App {
                     } else {
                         self.select_prev_finding();
                     }
+                }
+                Screen::AllHosts => {
+                    self.select_prev_all_host();
                 }
                 Screen::Auditing => {}
             },
@@ -827,6 +879,9 @@ impl App {
                 }
                 KeyCode::Enter => {
                     self.audit_selected_host();
+                }
+                KeyCode::Char('a') => {
+                    self.start_audit_all_hosts();
                 }
                 KeyCode::Char('r') => {
                     self.auto_audit_single_host = false;
@@ -974,13 +1029,24 @@ impl App {
                 let host = self.active_host.clone();
                 self.start_audit(flake, host);
             }
-            KeyCode::Char('h') => {
-                self.screen = Screen::Setup;
-                self.setup_focus = if self.hosts.is_empty() {
-                    SetupFocus::FlakeInput
+            KeyCode::Char('a') => {
+                if !self.all_host_reports.is_empty() {
+                    self.screen = Screen::AllHosts;
                 } else {
-                    SetupFocus::HostList
-                };
+                    self.start_audit_all_hosts();
+                }
+            }
+            KeyCode::Char('h') => {
+                if !self.all_host_reports.is_empty() {
+                    self.screen = Screen::AllHosts;
+                } else {
+                    self.screen = Screen::Setup;
+                    self.setup_focus = if self.hosts.is_empty() {
+                        SetupFocus::FlakeInput
+                    } else {
+                        SetupFocus::HostList
+                    };
+                }
             }
             KeyCode::Esc if !self.search_query.is_empty() => {
                 self.search_query.clear();
@@ -996,6 +1062,93 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    fn handle_all_hosts_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Char('q') => self.should_quit = true,
+            KeyCode::Char('?') => self.show_help = true,
+            KeyCode::Down | KeyCode::Char('j') => self.select_next_all_host(),
+            KeyCode::Up | KeyCode::Char('k') => self.select_prev_all_host(),
+            KeyCode::Home | KeyCode::Char('g') => {
+                if !self.all_host_reports.is_empty() {
+                    self.all_hosts_state.select(Some(0));
+                }
+            }
+            KeyCode::End | KeyCode::Char('G') => {
+                if !self.all_host_reports.is_empty() {
+                    self.all_hosts_state
+                        .select(Some(self.all_host_reports.len() - 1));
+                }
+            }
+            KeyCode::Enter => self.open_selected_all_host_report(),
+            KeyCode::Char('s') => {
+                self.fail_on = next_severity(self.fail_on);
+                self.set_toast(
+                    format!(
+                        "Failure threshold set to --fail-on {}",
+                        self.fail_on.as_str()
+                    ),
+                    false,
+                );
+            }
+            KeyCode::Char('p') => {
+                self.profile = self.profile.toggle();
+                self.profile_explicit = true;
+                self.set_toast(
+                    format!("Switched to {} profile", self.profile.as_str()),
+                    false,
+                );
+                self.start_audit_all_hosts();
+            }
+            KeyCode::Char('r') => self.start_audit_all_hosts(),
+            KeyCode::Char('f') | KeyCode::Esc => {
+                self.screen = Screen::Setup;
+                self.setup_focus = SetupFocus::FlakeInput;
+            }
+            _ => {}
+        }
+    }
+
+    fn open_selected_all_host_report(&mut self) {
+        let Some(idx) = self.all_hosts_state.selected() else {
+            return;
+        };
+        let Some(report) = self.all_host_reports.get(idx).cloned() else {
+            return;
+        };
+        self.active_flake = report.flake;
+        self.active_host = report.host;
+        self.findings = report.findings;
+        self.filter = Filter::All;
+        self.search_query.clear();
+        self.search_active = false;
+        self.detail_scroll = 0;
+        self.select_first_filtered();
+        self.screen = Screen::Results;
+    }
+
+    fn select_next_all_host(&mut self) {
+        if self.all_host_reports.is_empty() {
+            return;
+        }
+        let next = match self.all_hosts_state.selected() {
+            Some(i) if i + 1 < self.all_host_reports.len() => i + 1,
+            Some(i) => i,
+            None => 0,
+        };
+        self.all_hosts_state.select(Some(next));
+    }
+
+    fn select_prev_all_host(&mut self) {
+        if self.all_host_reports.is_empty() {
+            return;
+        }
+        let prev = match self.all_hosts_state.selected() {
+            Some(i) => i.saturating_sub(1),
+            None => 0,
+        };
+        self.all_hosts_state.select(Some(prev));
     }
 
     pub fn copy_selected_fix(&mut self) {
@@ -1135,7 +1288,95 @@ impl App {
         let Some(host) = self.hosts.get(idx).cloned() else {
             return;
         };
+        self.all_host_reports.clear();
         self.start_audit(flake, host);
+    }
+
+    pub fn start_audit_all_hosts(&mut self) {
+        let flake = self
+            .loaded_flake
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.active_flake.clone());
+        if flake.is_empty() || self.hosts.is_empty() {
+            return;
+        }
+        let mut hosts = self.hosts.clone();
+        hosts.sort();
+
+        let file_cfg = match AuditConfig::load_for_flake(&flake) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                self.set_toast(format!("Config warning: {err}"), true);
+                None
+            }
+        };
+        if !self.profile_explicit {
+            if let Some(p) = file_cfg.as_ref().and_then(|c| c.profile) {
+                self.profile = p;
+            }
+        }
+        let active_profile = self.profile;
+        let mut ignored = file_cfg.map(|c| c.ignore).unwrap_or_default();
+        ignored.extend(self.cli_ignore.iter().cloned());
+
+        let job_id = self.start_new_job();
+        let cancel = Arc::clone(&self.cancel_flag);
+        self.active_flake = flake.clone();
+        self.active_host = format!("{} hosts", hosts.len());
+        self.progress_option = "starting multi-host audit...".to_string();
+        self.progress_completed = 0;
+        self.progress_total = hosts.len();
+        self.audit_started_at = Some(Instant::now());
+        self.screen = Screen::Auditing;
+
+        let tx = self.worker_tx.clone();
+        thread::spawn(move || {
+            let rules = select_rules(all_rules(), active_profile, &ignored);
+            let total_hosts = hosts.len();
+            let mut reports = Vec::with_capacity(total_hosts);
+            for (idx, host) in hosts.into_iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                let Ok(loader) = Loader::new(&flake, &host) else {
+                    continue;
+                };
+                let host_label = host.clone();
+                let findings = audit_with_progress(&loader, &rules, |progress| {
+                    if cancel.load(Ordering::Relaxed) {
+                        return false;
+                    }
+                    let _ = tx.send(WorkerEvent::AuditProgress {
+                        job_id,
+                        progress: AuditProgress {
+                            option_path: format!(
+                                "[{}/{}] {}: {}",
+                                idx + 1,
+                                total_hosts,
+                                host_label,
+                                progress.option_path
+                            ),
+                            completed: idx,
+                            total: total_hosts,
+                        },
+                    });
+                    true
+                });
+                reports.push(Report {
+                    flake: flake.clone(),
+                    host,
+                    findings,
+                });
+            }
+            if !cancel.load(Ordering::Relaxed) {
+                let _ = tx.send(WorkerEvent::AllHostsFinished {
+                    job_id,
+                    flake,
+                    reports,
+                });
+            }
+        });
     }
 
     fn start_audit(&mut self, flake: String, host: String) {

@@ -312,6 +312,29 @@ fn flakeaudit_toml_in_flake_dir_configures_profile_and_ignores() {
 }
 
 #[test]
+fn all_hosts_audits_every_host_and_exits_with_worst_status() {
+    let dir = copy_flake("fake-flake", "all_hosts_json");
+    let output = run(&[
+        "--flake",
+        dir.to_str().unwrap(),
+        "--all-hosts",
+        "--format",
+        "json",
+    ]);
+
+    // `weak` has failures, so worst exit code is 1.
+    assert_eq!(output.status.code(), Some(1), "{}", stderr_text(&output));
+    let root: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let hosts: Vec<&str> = root["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["host"].as_str().unwrap())
+        .collect();
+    assert_eq!(hosts, vec!["empty", "hardened", "nossh", "weak"]);
+}
+
+#[test]
 #[ignore = "evaluates real nixpkgs; needs network, run with --ignored"]
 fn stock_nixos_host_has_no_unreadable_options() {
     let dir = copy_flake("nixos-flake", "stock_nixos");

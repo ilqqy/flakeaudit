@@ -15,7 +15,10 @@ use clap::{Parser, ValueEnum};
 use crate::config::{select_rules, AuditConfig, Profile};
 use crate::loader::{list_hosts, Loader};
 use crate::model::{Finding, Outcome, Severity};
-use crate::report::{render_json, render_markdown, render_nix_module, render_terminal, Report};
+use crate::report::{
+    count, render_json, render_markdown, render_nix_module, render_terminal, sanitize,
+    security_score, Report,
+};
 use crate::rules::all_rules;
 use crate::runner::audit;
 use crate::tui::run_tui;
@@ -40,8 +43,12 @@ pub struct Args {
 
     /// Host to audit, a name under `nixosConfigurations`. Without it, the
     /// hosts of the flake are listed.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "all_hosts")]
     pub host: Option<String>,
+
+    /// Audit every host under `nixosConfigurations` in one run.
+    #[arg(long)]
+    pub all_hosts: bool,
 
     /// Report format.
     #[arg(long, value_enum, default_value_t = Format::Terminal)]
@@ -88,7 +95,8 @@ fn parse_severity(text: &str) -> Result<Severity, String> {
 /// and returns the exit code. An `Err` means the audit could not run.
 pub fn run(args: &Args) -> Result<u8> {
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
-    let auto_tui = interactive && args.host.is_none() && args.format == Format::Terminal;
+    let auto_tui =
+        interactive && args.host.is_none() && !args.all_hosts && args.format == Format::Terminal;
 
     let file_cfg = AuditConfig::load_for_flake(&args.flake)?;
     let effective_fail_on = args
@@ -130,6 +138,41 @@ pub fn run(args: &Args) -> Result<u8> {
 
     let hosts = list_hosts(&args.flake)
         .with_context(|| format!("could not list the hosts of flake {:?}", args.flake))?;
+
+    if args.all_hosts {
+        let mut sorted_hosts = hosts;
+        sorted_hosts.sort();
+        if sorted_hosts.is_empty() {
+            bail!("flake {:?} defines no nixosConfigurations", args.flake);
+        }
+        let rules = select_rules(all_rules(), effective_profile, &effective_ignore);
+        let mut reports = Vec::with_capacity(sorted_hosts.len());
+        let mut worst_code = EXIT_OK;
+        for host in sorted_hosts {
+            let loader = Loader::new(&args.flake, &host)?;
+            let _ = writeln!(
+                io::stderr(),
+                "flakeaudit: auditing host {host:?} (profile: {}, {} rules)...",
+                effective_profile.as_str(),
+                rules.len()
+            );
+            let findings = audit(&loader, &rules);
+            let host_code = exit_code(&findings, effective_fail_on);
+            worst_code = combine_exit_codes(worst_code, host_code);
+            reports.push(Report {
+                flake: args.flake.clone(),
+                host,
+                findings,
+            });
+        }
+        let text = render_multi_report(&args.flake, &reports, args.format, effective_fail_on);
+        let mut stdout = io::stdout().lock();
+        stdout
+            .write_all(text.as_bytes())
+            .and_then(|()| stdout.flush())
+            .context("could not write the report")?;
+        return Ok(worst_code);
+    }
 
     let Some((host, loader)) = target else {
         // Host names come from the flake, so print them with {:?}: that
@@ -207,6 +250,120 @@ pub fn exit_code(findings: &[Finding], fail_on: Severity) -> u8 {
         EXIT_UNCHECKED
     } else {
         EXIT_OK
+    }
+}
+
+fn combine_exit_codes(a: u8, b: u8) -> u8 {
+    if a == EXIT_FAILED || b == EXIT_FAILED {
+        EXIT_FAILED
+    } else if a == EXIT_UNCHECKED || b == EXIT_UNCHECKED {
+        EXIT_UNCHECKED
+    } else {
+        EXIT_OK
+    }
+}
+
+fn render_multi_report(
+    flake: &str,
+    reports: &[Report],
+    format: Format,
+    fail_on: Severity,
+) -> String {
+    use std::fmt::Write as _;
+
+    match format {
+        Format::Terminal => {
+            let mut out = String::new();
+            let _ = writeln!(
+                out,
+                "flakeaudit multi-host summary (flake {}, {} hosts)\n",
+                sanitize(flake),
+                reports.len()
+            );
+            let _ = writeln!(
+                out,
+                "{:<20} {:<8} {:>5} {:>5} {:>5} {:>5}  STATUS",
+                "HOST", "SCORE", "FAIL", "ERR", "PASS", "N/A"
+            );
+            for r in reports {
+                let c = count(&r.findings);
+                let s = security_score(&r.findings);
+                let status = match exit_code(&r.findings, fail_on) {
+                    EXIT_OK => "PASS",
+                    EXIT_FAILED => "FAIL",
+                    EXIT_UNCHECKED => "UNCHECKED",
+                    _ => "ERROR",
+                };
+                let _ = writeln!(
+                    out,
+                    "{:<20} {:<8} {:>5} {:>5} {:>5} {:>5}  {status}",
+                    sanitize(&r.host),
+                    format!("{} {}%", s.grade, s.score),
+                    c.fail,
+                    c.error,
+                    c.pass,
+                    c.not_applicable,
+                );
+            }
+            for r in reports {
+                out.push('\n');
+                out.push_str(&render_terminal(r));
+            }
+            out
+        }
+        Format::Json => {
+            let host_values: Vec<serde_json::Value> = reports
+                .iter()
+                .filter_map(|r| serde_json::from_str(&render_json(r)).ok())
+                .collect();
+            let root = serde_json::json!({
+                "flake": flake,
+                "hosts": host_values,
+            });
+            match serde_json::to_string_pretty(&root) {
+                Ok(mut s) => {
+                    s.push('\n');
+                    s
+                }
+                Err(_) => "{}\n".to_string(),
+            }
+        }
+        Format::Markdown => {
+            let mut out = String::new();
+            let _ = writeln!(out, "# flakeaudit multi-host report\n");
+            let _ = writeln!(out, "| Host | Score | Fail | Error | Pass | N/A |");
+            let _ = writeln!(out, "| --- | --- | ---: | ---: | ---: | ---: |");
+            for r in reports {
+                let c = count(&r.findings);
+                let s = security_score(&r.findings);
+                let _ = writeln!(
+                    out,
+                    "| `{}` | {} ({}%) | {} | {} | {} | {} |",
+                    sanitize(&r.host),
+                    s.grade,
+                    s.score,
+                    c.fail,
+                    c.error,
+                    c.pass,
+                    c.not_applicable
+                );
+            }
+            for r in reports {
+                out.push_str("\n---\n\n");
+                out.push_str(&render_markdown(r));
+            }
+            out
+        }
+        Format::Nix => {
+            let mut out = String::new();
+            for (idx, r) in reports.iter().enumerate() {
+                if idx > 0 {
+                    out.push('\n');
+                }
+                out.push_str(&render_nix_module(r));
+            }
+            out
+        }
     }
 }
 

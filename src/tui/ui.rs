@@ -19,7 +19,7 @@ use ratatui::Frame;
 
 use crate::cli::{exit_code, EXIT_FAILED, EXIT_OK, EXIT_UNCHECKED};
 use crate::model::{Finding, Outcome, Severity};
-use crate::report::{outcome_message, sanitize};
+use crate::report::{count, outcome_message, sanitize, security_score};
 
 use super::app::{App, ExportModal, Filter, Screen, SetupFocus};
 use super::logo::{
@@ -39,6 +39,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     app.areas.filter_tabs.clear();
     app.areas.flake_input = Rect::default();
     app.areas.host_list = Rect::default();
+    app.areas.all_hosts_list = Rect::default();
     app.areas.findings_list = Rect::default();
     app.areas.details_pane = Rect::default();
     app.logo_placement = None;
@@ -47,6 +48,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Screen::Setup => draw_setup(frame, app, area),
         Screen::Auditing => draw_auditing(frame, app, area),
         Screen::Results => draw_results(frame, app, area),
+        Screen::AllHosts => draw_all_hosts(frame, app, area),
     }
 
     if let Some(modal) = app.export_modal.clone() {
@@ -498,6 +500,7 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
             SetupFocus::HostList => vec![
                 ("↑/↓", "select"),
                 ("Enter", "audit"),
+                ("a", "audit all"),
                 ("f", "flake"),
                 ("r", "reload"),
                 ("?", "help"),
@@ -722,6 +725,148 @@ fn draw_results(frame: &mut Frame, app: &mut App, area: Rect) {
         ]
     };
     draw_footer(frame, app, footer, hints);
+}
+
+fn draw_all_hosts(frame: &mut Frame, app: &mut App, area: Rect) {
+    let theme = app.theme;
+    let subtitle = format!(
+        "{} ({} hosts)",
+        sanitize(&app.active_flake),
+        app.all_host_reports.len()
+    );
+    let profile_tag = Line::from(vec![
+        Span::raw(" "),
+        Span::styled(
+            format!(
+                "{} · fail-on: {}",
+                app.profile.as_str(),
+                app.fail_on.as_str()
+            ),
+            Style::default().fg(theme.primary),
+        ),
+        Span::styled(" ──", theme.border_style()),
+    ]);
+    let (body, footer) = draw_shell(
+        frame,
+        theme,
+        area,
+        brand_title(theme, Some(subtitle)),
+        Some(profile_tag),
+    );
+    if body.height < 4 {
+        return;
+    }
+
+    let header_y = body.y;
+    let div_y = body.y.saturating_add(1);
+    let list_area = Rect::new(
+        body.x,
+        body.y.saturating_add(2),
+        body.width,
+        body.height.saturating_sub(2),
+    );
+
+    let host_col_w = usize::from(body.width).saturating_sub(42).clamp(12, 28);
+    let header_text = format!(
+        "  {:<host_col_w$}  {:<8}  {:>4}  {:>4}  {:>4}  {:>4}  STATUS",
+        "HOST", "SCORE", "FAIL", "ERR", "PASS", "N/A"
+    );
+    frame.render_widget(
+        Paragraph::new(Span::styled(header_text, theme.label_style())),
+        Rect::new(body.x, header_y, body.width, 1),
+    );
+    draw_h_divider(frame, area, div_y, theme);
+
+    let items: Vec<ListItem> = app
+        .all_host_reports
+        .iter()
+        .map(|report| {
+            let counts = count(&report.findings);
+            let score = security_score(&report.findings);
+            let score_color = match score.grade {
+                "A+" | "A" => theme.ok,
+                "B" => theme.primary,
+                "C" => theme.warn,
+                _ => theme.error,
+            };
+            let (status_sym, status_txt, status_col) =
+                match exit_code(&report.findings, app.fail_on) {
+                    EXIT_OK => ("✓", "PASS", theme.ok),
+                    EXIT_FAILED => ("✗", "FAIL", theme.error),
+                    EXIT_UNCHECKED => ("⚠", "UNCHECKED", theme.warn),
+                    _ => ("✗", "ERR", theme.error),
+                };
+            let host_name = truncate_ellipsis(&sanitize(&report.host), host_col_w);
+            let score_str = format!("{} {}%", score.grade, score.score);
+            ListItem::new(Line::from(vec![
+                Span::raw(" "),
+                Span::styled(
+                    format!("{host_name:<host_col_w$}"),
+                    Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
+                ),
+                Span::raw("  "),
+                Span::styled(
+                    format!("{score_str:<8}"),
+                    Style::default()
+                        .fg(score_color)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::raw("  "),
+                Span::styled(
+                    format!("{:>4}", counts.fail),
+                    if counts.fail > 0 {
+                        Style::default().fg(theme.error)
+                    } else {
+                        theme.label_style()
+                    },
+                ),
+                Span::raw("  "),
+                Span::styled(
+                    format!("{:>4}", counts.error),
+                    if counts.error > 0 {
+                        Style::default().fg(theme.warn)
+                    } else {
+                        theme.label_style()
+                    },
+                ),
+                Span::raw("  "),
+                Span::styled(format!("{:>4}", counts.pass), Style::default().fg(theme.ok)),
+                Span::raw("  "),
+                Span::styled(format!("{:>4}", counts.not_applicable), theme.label_style()),
+                Span::raw("  "),
+                Span::styled(
+                    format!("{status_sym} {status_txt}"),
+                    Style::default().fg(status_col).add_modifier(Modifier::BOLD),
+                ),
+            ]))
+        })
+        .collect();
+
+    let list = List::new(items)
+        .highlight_style(
+            Style::default()
+                .fg(theme.primary)
+                .add_modifier(Modifier::REVERSED),
+        )
+        .highlight_symbol("▸");
+    frame.render_stateful_widget(list, list_area, &mut app.all_hosts_state);
+    app.areas.all_hosts_list = list_area;
+
+    draw_footer(
+        frame,
+        app,
+        footer,
+        &[
+            ("↑/↓", "move"),
+            ("Enter", "inspect"),
+            ("p", "profile"),
+            ("s", "threshold"),
+            ("r", "rerun all"),
+            ("f", "flake"),
+            ("?", "help"),
+            ("q", "quit"),
+        ],
+    );
 }
 
 fn draw_filter_strip(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -1237,7 +1382,7 @@ fn draw_export_modal(frame: &mut Frame, modal: &ExportModal, theme: Theme, area:
 }
 
 fn draw_help_modal(frame: &mut Frame, theme: Theme, area: Rect) {
-    let popup = centered_rect(64, 20, area);
+    let popup = centered_rect(64, 21, area);
     render_scrim(frame, popup);
     frame.render_widget(Clear, popup);
     render_shadow(frame, popup, area);
@@ -1262,6 +1407,7 @@ fn draw_help_modal(frame: &mut Frame, theme: Theme, area: Rect) {
         ),
         ("Alt+1..9", "Pick a detected local flake"),
         ("Enter", "Load hosts / audit selected host"),
+        ("a", "Audit every host in the flake"),
         ("↑/↓  j/k", "Move selection"),
         ("J/K  PgUp/Dn", "Scroll details"),
         ("/", "Live search rules / options"),
