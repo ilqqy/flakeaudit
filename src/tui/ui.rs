@@ -571,30 +571,18 @@ fn draw_results(frame: &mut Frame, app: &mut App, area: Rect) {
         draw_finding_details(frame, app, bot_rect);
     }
 
-    let hints: &[(&str, &str)] = if area.width >= 96 {
-        &[
-            ("↑/↓", "move"),
-            ("1-5", "filter"),
-            ("J/K", "scroll"),
-            ("s", "threshold"),
-            ("r", "rerun"),
-            ("h", "host"),
-            ("f", "flake"),
-            ("e", "export"),
-            ("?", "help"),
-            ("q", "quit"),
-        ]
-    } else {
-        &[
-            ("↑/↓", "move"),
-            ("1-5", "filter"),
-            ("r", "rerun"),
-            ("f", "flake"),
-            ("e", "export"),
-            ("?", "help"),
-            ("q", "quit"),
-        ]
-    };
+    let hints: &[(&str, &str)] = &[
+        ("↑/↓", "move"),
+        ("1-5", "filter"),
+        ("J/K", "scroll"),
+        ("s", "threshold"),
+        ("r", "rerun"),
+        ("h", "host"),
+        ("f", "flake"),
+        ("e", "export"),
+        ("?", "help"),
+        ("q", "quit"),
+    ];
     draw_footer(frame, app, footer, hints);
 }
 
@@ -874,10 +862,41 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect, hints: &[(&str, &str)])
         return;
     }
 
+    // Reserve space for the final hint (always quit/cancel) so it is never
+    // clipped off the right edge on narrower terminals.
+    let budget = usize::from(area.width).saturating_sub(2); // 1-col left/right padding
+    let hint_width = |(k, l): (&str, &str)| k.chars().count() + 1 + l.chars().count();
+    let sep = 2usize;
+
+    let mut chosen: Vec<(&str, &str)> = Vec::new();
+    if let Some((&last, rest)) = hints.split_last() {
+        let last_w = hint_width(last);
+        let mut used = 0usize;
+        for &hint in rest {
+            let w = hint_width(hint);
+            let with_last = if chosen.is_empty() {
+                w + sep + last_w
+            } else {
+                used + sep + w + sep + last_w
+            };
+            if with_last <= budget {
+                used = if chosen.is_empty() { w } else { used + sep + w };
+                chosen.push(hint);
+            }
+        }
+        if chosen.is_empty() {
+            if last_w <= budget {
+                chosen.push(last);
+            }
+        } else {
+            chosen.push(last);
+        }
+    }
+
     let mut spans = vec![Span::raw(" ")];
-    for (idx, (key, label)) in hints.iter().enumerate() {
+    for (idx, (key, label)) in chosen.iter().enumerate() {
         if idx > 0 {
-            spans.push(Span::raw("   "));
+            spans.push(Span::raw("  "));
         }
         spans.push(Span::styled(
             (*key).to_string(),
@@ -1290,6 +1309,10 @@ mod tests {
 
         let results_narrow = render_to_string(&mut app, 76, 28);
         assert!(results_narrow.contains("EX-005"));
+        assert!(results_narrow.contains("q quit"));
+
+        let results_98 = render_to_string(&mut app, 98, 28);
+        assert!(results_98.contains("q quit"));
 
         app.export_modal = Some(ExportModal::new("example-host"));
         let export = render_to_string(&mut app, 100, 30);
