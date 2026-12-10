@@ -24,6 +24,7 @@ use crate::report::{outcome_message, sanitize};
 use super::app::{App, ExportModal, Filter, Screen, SetupFocus};
 use super::logo::{
     ascii_wordmark_lines, fallback_rapier_line, kitty_banner_geometry, LogoPlacement, Theme,
+    LOGO_WIDTH_PX,
 };
 
 const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -106,7 +107,7 @@ fn draw_hero_logo(
         1.0
     };
     if app.kitty_graphics && area.height >= 2 {
-        let (used_cols, _used_rows, x_offset_px, cols, rows) = kitty_banner_geometry(
+        let (used_cols, used_rows, x_offset_px, y_offset_px) = kitty_banner_geometry(
             area.width.min(max_cols),
             area.height.min(max_rows),
             app.cell_size_px.0,
@@ -114,23 +115,22 @@ fn draw_hero_logo(
         );
         let mark_x = area.x + area.width.saturating_sub(used_cols) / 2;
         if animate && thrust < 0.999 {
-            let rapier_cols = ((f64::from(used_cols)) * thrust).round() as u16;
+            let src_w = (f64::from(LOGO_WIDTH_PX) * thrust).round() as u32;
             app.logo_placement = Some(LogoPlacement::Thrust {
                 x: mark_x,
                 y: area.y,
-                full_cols: used_cols,
-                rapier_cols: rapier_cols.min(used_cols),
+                rows: used_rows,
                 x_offset_px,
-                hex_cols: cols,
-                hex_rows: rows,
+                y_offset_px,
+                src_w: src_w.min(LOGO_WIDTH_PX),
             });
         } else {
             app.logo_placement = Some(LogoPlacement::Static {
                 x: mark_x,
                 y: area.y,
-                cols,
-                rows,
+                rows: used_rows,
                 x_offset_px,
+                y_offset_px,
             });
         }
     } else {
@@ -175,7 +175,7 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
     let show_ascii = body.height >= 16 && col_w >= 39;
     let ascii_h: u16 = if show_ascii { 3 } else { 0 };
     let logo_h = if app.kitty_graphics {
-        let (_, used_rows, _, _, _) = kitty_banner_geometry(
+        let (_, used_rows, _, _) = kitty_banner_geometry(
             banner_max_cols,
             max_logo_rows,
             app.cell_size_px.0,
@@ -478,7 +478,7 @@ fn draw_auditing(frame: &mut Frame, app: &mut App, area: Rect) {
     let logo_h = if !show_logo {
         0
     } else if app.kitty_graphics {
-        let (_, used_rows, _, _, _) = kitty_banner_geometry(
+        let (_, used_rows, _, _) = kitty_banner_geometry(
             banner_max_cols,
             max_logo_rows,
             app.cell_size_px.0,

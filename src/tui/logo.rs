@@ -152,10 +152,14 @@ impl Theme {
 
 /// Renders the 3-line blue-white `flakeaudit` ASCII art with a smooth
 /// left-to-right reveal (`progress` in `0.0..=1.0`, `1.0` = fully revealed).
+///
+/// On TrueColor terminals, smoothly interpolates RGB intensity along the
+/// reveal wave so high-refresh displays (120–240Hz) fade in without stepping.
 pub fn ascii_wordmark_lines(theme: Theme, progress: f64) -> Vec<Line<'static>> {
     let p = progress.clamp(0.0, 1.0);
     let fully_done = p >= 0.999;
-    let head = p * (ASCII_WIDTH as f64 + 6.0);
+    let fade_width = 9.0;
+    let head = p * (ASCII_WIDTH as f64 + fade_width);
 
     let mut lines = Vec::with_capacity(ASCII_ART.len());
     for row in ASCII_ART {
@@ -184,28 +188,44 @@ pub fn ascii_wordmark_lines(theme: Theme, progress: f64) -> Vec<Line<'static>> {
             let dist = head - col as f64;
             if dist <= 0.0 {
                 spans.push(Span::raw(" "));
-            } else if dist < 2.0 {
-                spans.push(Span::styled(
-                    ch.to_string(),
-                    Style::default()
-                        .fg(theme.border)
-                        .add_modifier(Modifier::DIM),
-                ));
-            } else if dist < 4.5 {
-                spans.push(Span::styled(
-                    ch.to_string(),
-                    Style::default().fg(full_color),
-                ));
             } else {
-                spans.push(Span::styled(
-                    ch.to_string(),
-                    Style::default().fg(full_color).add_modifier(Modifier::BOLD),
-                ));
+                let alpha = (dist / fade_width).clamp(0.0, 1.0);
+                let smooth = alpha * alpha * (3.0 - 2.0 * alpha);
+                let style = faded_style(full_color, theme.border, smooth);
+                spans.push(Span::styled(ch.to_string(), style));
             }
         }
         lines.push(Line::from(spans));
     }
     lines
+}
+
+fn faded_style(target: Color, dim_fallback: Color, intensity: f64) -> Style {
+    if let Color::Rgb(tr, tg, tb) = target {
+        let r = lerp_u8(0x1B, tr, intensity);
+        let g = lerp_u8(0x20, tg, intensity);
+        let b = lerp_u8(0x2C, tb, intensity);
+        let mut style = Style::default().fg(Color::Rgb(r, g, b));
+        if intensity >= 0.72 {
+            style = style.add_modifier(Modifier::BOLD);
+        }
+        return style;
+    }
+    if intensity < 0.35 {
+        Style::default()
+            .fg(dim_fallback)
+            .add_modifier(Modifier::DIM)
+    } else if intensity < 0.75 {
+        Style::default().fg(target)
+    } else {
+        Style::default().fg(target).add_modifier(Modifier::BOLD)
+    }
+}
+
+fn lerp_u8(a: u8, b: u8, t: f64) -> u8 {
+    let af = f64::from(a);
+    let bf = f64::from(b);
+    (af + (bf - af) * t.clamp(0.0, 1.0)).round() as u8
 }
 
 /// Minimalist non-Kitty rapier+hexagon underline shown below the ASCII art when
@@ -242,20 +262,20 @@ pub enum LogoPlacement {
     Static {
         x: u16,
         y: u16,
-        cols: Option<u16>,
-        rows: Option<u16>,
+        rows: u16,
         x_offset_px: u16,
+        y_offset_px: u16,
     },
-    /// Animated intro: stationary hexagon (`z=0`) + thrusting rapier (`z=1`)
-    /// cropped to its leading `rapier_cols` columns (`1..=full_cols`).
+    /// Animated intro: stationary hexagon (`z=0`) + continuously thrusting
+    /// rapier (`z=1`) advancing pixel-by-pixel across `src_w` (`0..=960`) at
+    /// exact constant pixel height (`rows * cell_h - y_offset_px`).
     Thrust {
         x: u16,
         y: u16,
-        full_cols: u16,
-        rapier_cols: u16,
+        rows: u16,
         x_offset_px: u16,
-        hex_cols: Option<u16>,
-        hex_rows: Option<u16>,
+        y_offset_px: u16,
+        src_w: u32,
     },
 }
 
@@ -288,30 +308,38 @@ pub fn supports_kitty_graphics() -> bool {
 /// Fits the embedded banner PNG inside `max_cols × max_rows` while keeping
 /// its exact `LOGO_WIDTH_PX : LOGO_HEIGHT_PX` aspect ratio.
 ///
-/// Returns `(used_cols, used_rows, x_offset_px, cols_param, rows_param)`.
+/// Chooses an integer `used_rows` whose `used_rows * cell_h_px` height and
+/// proportional width never exceed `max_cols × max_rows`, so Kitty renders
+/// both the stationary hexagon and the sub-pixel cropped rapier at the exact
+/// same continuous pixel height via `r={used_rows}` alone.
+///
+/// Returns `(used_cols, used_rows, x_offset_px, y_offset_px)`.
 pub fn kitty_banner_geometry(
     max_cols: u16,
     max_rows: u16,
     cell_w_px: f64,
     cell_h_px: f64,
-) -> (u16, u16, u16, Option<u16>, Option<u16>) {
+) -> (u16, u16, u16, u16) {
     let max_cols = max_cols.max(1);
     let max_rows = max_rows.max(1);
     let aspect = f64::from(LOGO_WIDTH_PX) / f64::from(LOGO_HEIGHT_PX);
     let max_w_px = f64::from(max_cols) * cell_w_px;
     let max_h_px = f64::from(max_rows) * cell_h_px;
 
-    if max_w_px / max_h_px >= aspect {
-        let target_w_px = max_h_px * aspect;
-        let used_cols = (target_w_px / cell_w_px).ceil().max(1.0) as u16;
-        let container_w_px = f64::from(used_cols) * cell_w_px;
-        let x_off = ((container_w_px - target_w_px) / 2.0).max(0.0).round() as u16;
-        (used_cols, max_rows, x_off, None, Some(max_rows))
-    } else {
-        let target_h_px = max_w_px / aspect;
-        let used_rows = (target_h_px / cell_h_px).ceil().max(1.0) as u16;
-        (max_cols, used_rows, 0, Some(max_cols), None)
-    }
+    let target_h_px = max_h_px.min(max_w_px / aspect);
+
+    let used_rows = (target_h_px / cell_h_px).floor().max(1.0) as u16;
+    let actual_h_px = f64::from(used_rows) * cell_h_px;
+    let actual_w_px = actual_h_px * aspect;
+    let used_cols = (actual_w_px / cell_w_px).ceil().max(1.0) as u16;
+
+    let container_w_px = f64::from(used_cols) * cell_w_px;
+    let max_x_off = (cell_w_px - 1.0).max(0.0);
+    let x_off = ((container_w_px - actual_w_px) / 2.0)
+        .clamp(0.0, max_x_off)
+        .round() as u16;
+
+    (used_cols, used_rows, x_off, 0)
 }
 
 /// Transmits the composited logo plus the separate hexagon and rapier sprites
@@ -356,40 +384,48 @@ pub fn kitty_apply_placement(
         Some(LogoPlacement::Static {
             x,
             y,
-            cols,
             rows,
             x_offset_px,
+            y_offset_px,
         }) => {
             if matches!(prev, Some(LogoPlacement::Thrust { .. })) {
                 hide_sprite(out, KITTY_HEX_ID)?;
                 hide_sprite(out, KITTY_RAPIER_ID)?;
             }
-            place_sprite(out, KITTY_LOGO_ID, x, y, cols, rows, x_offset_px, None, 0)?;
+            place_sprite(
+                out,
+                KITTY_LOGO_ID,
+                x,
+                y,
+                rows,
+                x_offset_px,
+                y_offset_px,
+                None,
+                0,
+            )?;
             out.flush()
         }
         Some(LogoPlacement::Thrust {
             x,
             y,
-            full_cols,
-            rapier_cols,
+            rows,
             x_offset_px,
-            hex_cols,
-            hex_rows,
+            y_offset_px,
+            src_w,
         }) => {
             if matches!(prev, Some(LogoPlacement::Static { .. })) {
                 hide_sprite(out, KITTY_LOGO_ID)?;
             }
-            // Place stationary hexagon only when entering Thrust or when its rect moved.
             let hex_unchanged = matches!(
                 prev,
                 Some(LogoPlacement::Thrust {
                     x: px,
                     y: py,
+                    rows: pr,
                     x_offset_px: pxo,
-                    hex_cols: phc,
-                    hex_rows: phr,
+                    y_offset_px: pyo,
                     ..
-                }) if px == x && py == y && pxo == x_offset_px && phc == hex_cols && phr == hex_rows
+                }) if px == x && py == y && pr == rows && pxo == x_offset_px && pyo == y_offset_px
             );
             if !hex_unchanged {
                 place_sprite(
@@ -397,34 +433,27 @@ pub fn kitty_apply_placement(
                     KITTY_HEX_ID,
                     x,
                     y,
-                    hex_cols,
-                    hex_rows,
+                    rows,
                     x_offset_px,
+                    y_offset_px,
                     None,
                     0,
                 )?;
             }
-            if rapier_cols == 0 {
+            if src_w == 0 {
                 hide_sprite(out, KITTY_RAPIER_ID)?;
             } else {
-                let full_c = u32::from(full_cols.max(1));
-                let cur_c = u32::from(rapier_cols.min(full_cols));
-                let src_w = ((LOGO_WIDTH_PX * cur_c + full_c / 2) / full_c).clamp(1, LOGO_WIDTH_PX);
-                let src_x = LOGO_WIDTH_PX - src_w;
-                let (r_cols, r_rows) = if hex_rows.is_some() {
-                    (None, hex_rows)
-                } else {
-                    (Some(rapier_cols), None)
-                };
+                let w = src_w.min(LOGO_WIDTH_PX);
+                let src_x = LOGO_WIDTH_PX - w;
                 place_sprite(
                     out,
                     KITTY_RAPIER_ID,
                     x,
                     y,
-                    r_cols,
-                    r_rows,
+                    rows,
                     x_offset_px,
-                    Some((src_x, src_w)),
+                    y_offset_px,
+                    Some((src_x, w)),
                     1,
                 )?;
             }
@@ -439,9 +468,9 @@ fn place_sprite(
     image_id: u32,
     x: u16,
     y: u16,
-    cols: Option<u16>,
-    rows: Option<u16>,
+    rows: u16,
     x_offset_px: u16,
+    y_offset_px: u16,
     src_crop: Option<(u32, u32)>,
     z_index: i32,
 ) -> io::Result<()> {
@@ -449,19 +478,16 @@ fn place_sprite(
     let col_1 = x.saturating_add(1);
     write!(
         out,
-        "\x1b7\x1b[{row_1};{col_1}H\x1b_Ga=p,i={image_id},p={KITTY_PLACEMENT_ID}"
+        "\x1b7\x1b[{row_1};{col_1}H\x1b_Ga=p,i={image_id},p={KITTY_PLACEMENT_ID},r={rows}"
     )?;
     if let Some((src_x, src_w)) = src_crop {
         write!(out, ",x={src_x},y=0,w={src_w},h={LOGO_HEIGHT_PX}")?;
     }
-    if let Some(c) = cols {
-        write!(out, ",c={c}")?;
-    }
-    if let Some(r) = rows {
-        write!(out, ",r={r}")?;
-    }
     if x_offset_px > 0 {
         write!(out, ",X={x_offset_px}")?;
+    }
+    if y_offset_px > 0 {
+        write!(out, ",Y={y_offset_px}")?;
     }
     if z_index != 0 {
         write!(out, ",z={z_index}")?;
@@ -580,18 +606,17 @@ mod tests {
 
     #[test]
     fn kitty_banner_geometry_respects_bounds_and_aspect_ratio() {
-        let (cols, rows, x_off, c_param, r_param) = kitty_banner_geometry(60, 10, 9.0, 17.0);
-        assert_eq!(cols, 60);
-        assert_eq!(rows, 6);
-        assert_eq!(x_off, 0);
-        assert_eq!(c_param, Some(60));
-        assert_eq!(r_param, None);
+        let (cols, rows, x_off, y_off) = kitty_banner_geometry(60, 10, 9.0, 17.0);
+        assert_eq!(rows, 5);
+        assert_eq!(cols, 55);
+        assert!(cols <= 60);
+        assert!(x_off < 9);
+        assert_eq!(y_off, 0);
 
-        let (cols, rows, _, c_param, r_param) = kitty_banner_geometry(120, 3, 9.0, 17.0);
+        let (cols, rows, _, y_off) = kitty_banner_geometry(120, 3, 9.0, 17.0);
         assert_eq!(rows, 3);
         assert!(cols <= 35);
-        assert_eq!(c_param, None);
-        assert_eq!(r_param, Some(3));
+        assert_eq!(y_off, 0);
     }
 
     #[test]
@@ -600,32 +625,31 @@ mod tests {
         let thrust = LogoPlacement::Thrust {
             x: 10,
             y: 3,
-            full_cols: 60,
-            rapier_cols: 30,
+            rows: 6,
             x_offset_px: 0,
-            hex_cols: Some(60),
-            hex_rows: None,
+            y_offset_px: 4,
+            src_w: 480,
         };
         kitty_apply_placement(&mut buf, None, Some(thrust)).unwrap();
         let text = String::from_utf8(buf).unwrap();
         assert!(text.contains("i=4243"));
         assert!(text.contains("i=4244"));
-        assert!(text.contains("x=480,y=0,w=480,h=165"));
-        assert!(text.contains("c=30"));
+        assert!(text.contains("r=6,x=480,y=0,w=480,h=165"));
+        assert!(text.contains("Y=4"));
         assert!(text.contains("z=1"));
 
         let mut buf2 = Vec::new();
         let settled = LogoPlacement::Static {
             x: 10,
             y: 3,
-            cols: Some(60),
-            rows: None,
+            rows: 6,
             x_offset_px: 0,
+            y_offset_px: 4,
         };
         kitty_apply_placement(&mut buf2, Some(thrust), Some(settled)).unwrap();
         let text2 = String::from_utf8(buf2).unwrap();
         assert!(text2.contains("a=d,d=i,i=4243"));
         assert!(text2.contains("a=d,d=i,i=4244"));
-        assert!(text2.contains("a=p,i=4242,p=1,c=60,C=1,q=2"));
+        assert!(text2.contains("a=p,i=4242,p=1,r=6,Y=4,C=1,q=2"));
     }
 }
