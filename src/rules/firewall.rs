@@ -10,7 +10,7 @@ const FIREWALL_ENABLED: &str = "networking.firewall.enable";
 /// TCP ports that should not be open on every interface: services that are
 /// often unauthenticated or unencrypted by default, or that internet-wide
 /// scanners look for. Each entry is (port, service name for the report).
-const RISKY_TCP_PORTS: &[(u64, &str)] = &[
+const RISKY_TCP_PORTS: &[(u16, &str)] = &[
     (21, "FTP"),
     (23, "Telnet"),
     (111, "rpcbind"),
@@ -47,7 +47,7 @@ pub fn rules() -> Vec<Rule> {
         },
         Rule {
             id: "FW-002".to_string(),
-            title: "No risky service ports are open on all interfaces".to_string(),
+            title: "No risky TCP service ports are open on all interfaces".to_string(),
             option_path: "networking.firewall.allowedTCPPorts".to_string(),
             applies_if: Some(FIREWALL_ENABLED.to_string()),
             severity: Severity::High,
@@ -83,13 +83,13 @@ fn check_firewall_enabled(value: &Value) -> Outcome {
     check_bool("networking.firewall.enable", value, true)
 }
 
-/// FW-002. `value` must be a JSON array of non-negative integers.
+/// FW-002. `value` must be a JSON array of TCP port numbers (`0..=65535`).
 /// - Passes when no element is in `RISKY_TCP_PORTS`.
 /// - Fails when some are, listing each risky port once, in the order of
 ///   `RISKY_TCP_PORTS`, as `port (service)` joined by `, `, for example
 ///   `risky ports open: 3306 (MySQL), 6379 (Redis)`.
 /// - Not an array: `wrong_type("allowedTCPPorts", "a list of port numbers", value)`.
-/// - An element that is not a non-negative integer: an error naming that element.
+/// - An element that is not a valid port number (`0..=65535`): an error naming that element.
 fn check_risky_tcp_ports(value: &Value) -> Outcome {
     let Some(elements) = value.as_array() else {
         return wrong_type("allowedTCPPorts", "a list of port numbers", value);
@@ -97,7 +97,7 @@ fn check_risky_tcp_ports(value: &Value) -> Outcome {
 
     let mut open_ports = Vec::new();
     for element in elements {
-        match element.as_u64() {
+        match element.as_u64().and_then(|n| u16::try_from(n).ok()) {
             Some(port) => open_ports.push(port),
             None => {
                 return Outcome::Error(format!(
@@ -159,7 +159,7 @@ mod tests {
     fn no_ports_or_harmless_ports_pass() {
         assert_eq!(check_risky_tcp_ports(&json!([])), Outcome::Pass);
         assert_eq!(
-            check_risky_tcp_ports(&json!([22, 80, 443, 8080])),
+            check_risky_tcp_ports(&json!([22, 80, 443, 8080, 65535])),
             Outcome::Pass
         );
     }
@@ -221,6 +221,7 @@ mod tests {
         let bad_elements = [
             (json!("22"), "\"22\""),
             (json!(-1), "-1"),
+            (json!(65536), "65536"),
             (json!(22.5), "22.5"),
             (json!(null), "null"),
             (json!(true), "true"),

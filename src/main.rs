@@ -1,3 +1,4 @@
+use std::io::{self, Write};
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -13,7 +14,11 @@ fn main() -> ExitCode {
             // {:#} prints the whole chain: "could not list hosts: nix ...".
             // The chain can contain Nix error text written by the flake, so
             // control characters are escaped like in the terminal report.
-            eprintln!("flakeaudit: {}", sanitize(&format!("{error:#}")));
+            let _ = writeln!(
+                io::stderr(),
+                "flakeaudit: {}",
+                sanitize(&format!("{error:#}"))
+            );
             // Fail closed: a run that audited nothing must not look like success.
             ExitCode::from(EXIT_USAGE)
         }

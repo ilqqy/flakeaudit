@@ -61,13 +61,20 @@ pub fn rules() -> Vec<Rule> {
 
 /// Reads `key` from the `boot.kernel.sysctl` attribute set as a number.
 ///
-/// - `Ok(None)`: the key is missing or `null` (NixOS skips null entries).
+/// NixOS writes non-null entries of `boot.kernel.sysctl` in ASCII key order,
+/// and `systemd-sysctl` treats `.` and `/` equivalently with later lines
+/// overriding earlier ones. Because `'/'` (0x2F) sorts after `'.'` (0x2E), a
+/// non-null slash-form entry (e.g. `kernel/kptr_restrict`) takes precedence
+/// over the dotted entry (`kernel.kptr_restrict`).
+///
+/// - `Ok(None)`: neither key is set, or set only to `null` (NixOS skips null entries).
 /// - `Ok(Some(n))`: a JSON integer `n`; a string holding an integer after
-///   trimming spaces, such as `"2"`; or a boolean (`true` is 1, `false` is 0),
+///   trimming ASCII spaces/tabs (without a leading `+`, which Linux `/proc/sys`
+///   rejects), such as `"2"`; or a boolean (`true` is 1, `false` is 0),
 ///   which is how NixOS writes booleans to sysctl.conf.
-/// - `Err(text)`: `sysctl` is not a JSON object, or the value has another
-///   type or is a string that is not an integer. The text names the key and
-///   the value.
+/// - `Err(text)`: `sysctl` is not a JSON object, or the effective value has
+///   another type or is a string that is not a valid sysctl integer. The text
+///   names the key and the value.
 fn sysctl_number(sysctl: &Value, key: &str) -> Result<Option<i64>, String> {
     let map = match sysctl.as_object() {
         Some(map) => map,
@@ -77,11 +84,15 @@ fn sysctl_number(sysctl: &Value, key: &str) -> Result<Option<i64>, String> {
             ))
         }
     };
-    let value = match map.get(key) {
-        None | Some(Value::Null) => return Ok(None),
-        Some(value) => value,
+    let slash_key = key.replace('.', "/");
+    let (effective_key, value) = match map.get(&slash_key) {
+        Some(value) if slash_key != key && !value.is_null() => (slash_key.as_str(), value),
+        _ => match map.get(key) {
+            None | Some(Value::Null) => return Ok(None),
+            Some(value) => (key, value),
+        },
     };
-    let unexpected = || format!("{key} has an unexpected value {value}");
+    let unexpected = || format!("{effective_key} has an unexpected value {value}");
     match value {
         Value::Bool(true) => Ok(Some(1)),
         Value::Bool(false) => Ok(Some(0)),
@@ -89,10 +100,16 @@ fn sysctl_number(sysctl: &Value, key: &str) -> Result<Option<i64>, String> {
             Some(number) => Ok(Some(number)),
             None => Err(unexpected()),
         },
-        Value::String(text) => match text.trim().parse::<i64>() {
-            Ok(number) => Ok(Some(number)),
-            Err(_) => Err(unexpected()),
-        },
+        Value::String(text) => {
+            let trimmed = text.trim_matches([' ', '\t']);
+            if trimmed.starts_with('+') {
+                return Err(unexpected());
+            }
+            match trimmed.parse::<i64>() {
+                Ok(number) => Ok(Some(number)),
+                Err(_) => Err(unexpected()),
+            }
+        }
         _ => Err(unexpected()),
     }
 }
@@ -169,8 +186,51 @@ mod tests {
             Err("k has an unexpected value \"abc\"".to_string())
         );
         assert_eq!(
+            number(json!({ "k": "+1" })),
+            Err("k has an unexpected value \"+1\"".to_string())
+        );
+        assert_eq!(
+            number(json!({ "k": "1\n" })),
+            Err("k has an unexpected value \"1\\n\"".to_string())
+        );
+        assert_eq!(
             number(json!({ "k": [1] })),
             Err("k has an unexpected value [1]".to_string())
+        );
+    }
+
+    #[test]
+    fn sysctl_number_handles_slash_form_keys_and_precedence() {
+        assert_eq!(
+            check_kptr_restrict(&json!({ "kernel/kptr_restrict": 2 })),
+            Outcome::Pass
+        );
+        // Slash-form sorts after dotted-form in NixOS 60-nixos.conf, so it wins.
+        assert_eq!(
+            check_kptr_restrict(&json!({
+                "kernel.kptr_restrict": 1,
+                "kernel/kptr_restrict": 0
+            })),
+            Outcome::Fail("kernel.kptr_restrict is 0".to_string())
+        );
+        // A null slash-form entry is skipped by NixOS, so the dotted entry applies.
+        assert_eq!(
+            check_kptr_restrict(&json!({
+                "kernel.kptr_restrict": 2,
+                "kernel/kptr_restrict": null
+            })),
+            Outcome::Pass
+        );
+        assert_eq!(
+            check_dmesg_restrict(&json!({ "kernel/dmesg_restrict": 0 })),
+            Outcome::Fail("kernel.dmesg_restrict is 0".to_string())
+        );
+        assert_eq!(
+            check_kptr_restrict(&json!({
+                "kernel.kptr_restrict": 1,
+                "kernel/kptr_restrict": "bad"
+            })),
+            Outcome::Error("kernel/kptr_restrict has an unexpected value \"bad\"".to_string())
         );
     }
 

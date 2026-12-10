@@ -13,6 +13,8 @@ use std::process::Command;
 
 use serde_json::Value;
 
+use crate::report::is_unsafe_char;
+
 /// The program we run. Found through `PATH`, like any other command.
 const NIX_PROGRAM: &str = "nix";
 
@@ -141,7 +143,10 @@ fn validate_flake(flake: &str) -> Result<(), LoadError> {
             "flake reference {flake:?} must not contain '#'; pass the host with --host"
         )));
     }
-    if flake.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if flake
+        .chars()
+        .any(|c| c.is_whitespace() || is_unsafe_char(c))
+    {
         return Err(LoadError::InvalidInput(format!(
             "flake reference {flake:?} must not contain spaces or control characters"
         )));
@@ -176,7 +181,7 @@ fn validate_host(host: &str) -> Result<(), LoadError> {
 /// one or more names separated by single dots.
 pub(crate) fn validate_option_path(path: &str) -> Result<(), LoadError> {
     for part in path.split('.') {
-        if part.is_empty() || !part.chars().all(is_name_char) {
+        if part.is_empty() || part.starts_with('-') || !part.chars().all(is_name_char) {
             return Err(LoadError::InvalidInput(format!(
                 "option path {path:?} must be names made of letters, digits, '-' and '_', separated by single dots"
             )));
@@ -249,7 +254,7 @@ fn run_nix_eval(program: &str, args: &[String]) -> Result<Value, LoadError> {
 fn classify_failure(stderr: &str, status: &str) -> LoadError {
     let message = match last_error_message(stderr) {
         Some(message) => message,
-        None => format!("nix exited with {status} and printed no error message"),
+        None => fallback_error_message(stderr, status),
     };
     // The text Nix prints when an installable's attribute path does not exist.
     if message.contains("does not provide attribute") {
@@ -257,6 +262,23 @@ fn classify_failure(stderr: &str, status: &str) -> LoadError {
     } else {
         LoadError::EvalFailed(message)
     }
+}
+
+/// Fallback when Nix exited nonzero without a non-empty `error: ...` line.
+/// Preserves real stderr text (for example `throw ""` traces or fatal messages)
+/// instead of claiming Nix printed nothing.
+fn fallback_error_message(stderr: &str, status: &str) -> String {
+    let trimmed = stderr.trim();
+    if trimmed.is_empty() {
+        return format!("nix exited with {status} and printed no error message");
+    }
+    for line in trimmed.lines() {
+        let line = line.trim();
+        if !line.is_empty() && line != "error:" {
+            return line.to_string();
+        }
+    }
+    format!("nix exited with {status} with an empty error message")
 }
 
 /// Returns the text after the last `error:` in Nix's output.
@@ -289,7 +311,7 @@ mod tests {
 
     #[test]
     fn rejects_flake_references_that_could_change_the_command() {
-        for flake in ["", "--impure", ".#other", "a b", "a\nb"] {
+        for flake in ["", "--impure", ".#other", "a b", "a\nb", "a\u{202e}b"] {
             assert!(
                 matches!(validate_flake(flake), Err(LoadError::InvalidInput(_))),
                 "{flake:?}"
@@ -321,7 +343,7 @@ mod tests {
             Ok(())
         );
         assert_eq!(validate_option_path("nix.settings.trusted-users"), Ok(()));
-        for path in ["", ".a", "a.", "a..b", "a.\"b.c\"", "a b"] {
+        for path in ["", ".a", "a.", "a..b", "-a", "a.-b", "a.\"b.c\"", "a b"] {
             assert!(
                 matches!(validate_option_path(path), Err(LoadError::InvalidInput(_))),
                 "{path:?}"
@@ -419,6 +441,30 @@ mod tests {
             LoadError::EvalFailed(
                 "The option `services.openssh.banner' can no longer be used since it's been removed."
                     .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn preserves_stderr_when_no_error_prefix_has_text() {
+        let empty_throw = "error:\n\
+                           \x20      … while calling the 'throw' builtin\n\
+                           \n\
+                           \x20      error:\n";
+        assert_eq!(
+            classify_failure(empty_throw, "exit status: 1"),
+            LoadError::EvalFailed("… while calling the 'throw' builtin".to_string())
+        );
+
+        assert_eq!(
+            classify_failure("fatal: out of memory\n", "exit status: 1"),
+            LoadError::EvalFailed("fatal: out of memory".to_string())
+        );
+
+        assert_eq!(
+            classify_failure("", "exit status: 1"),
+            LoadError::EvalFailed(
+                "nix exited with exit status: 1 and printed no error message".to_string()
             )
         );
     }

@@ -1,6 +1,6 @@
 //! Markdown report, for example for a pull-request comment or a CI summary.
 
-use super::{count, display_order, outcome_message, Report};
+use super::{count, display_order, is_unsafe_char, outcome_message, Report};
 use crate::model::{Finding, Outcome};
 
 /// Renders the report as Markdown. See the snapshot in
@@ -94,13 +94,13 @@ fn push_error_section(out: &mut String, finding: &Finding) {
     out.push_str(&format!("- Error: {}\n", escape_markdown(message)));
 }
 
-/// Makes text from the audited flake safe to place in Markdown: control
-/// characters (including newlines) become spaces, and characters that
-/// Markdown or HTML would interpret get a backslash.
+/// Makes text from the audited flake safe to place in Markdown: control,
+/// line-separator and bidirectional-control characters become spaces, and
+/// characters that Markdown or HTML would interpret get a backslash.
 fn escape_markdown(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for c in text.chars() {
-        if c.is_control() {
+        if is_unsafe_char(c) {
             escaped.push(' ');
         } else if "\\`*_[]<>|~".contains(c) {
             escaped.push('\\');
@@ -150,6 +150,8 @@ mod tests {
     fn escape_markdown_turns_control_characters_into_spaces() {
         assert_eq!(escape_markdown("a\nb"), "a b");
         assert_eq!(escape_markdown("a\u{1b}b"), "a b");
+        assert_eq!(escape_markdown("a\u{202e}b"), "a b");
+        assert_eq!(escape_markdown("a\u{2028}b"), "a b");
     }
 
     #[test]

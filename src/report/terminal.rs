@@ -1,6 +1,6 @@
 //! Plain-text report for a terminal or a CI log.
 
-use super::{count, display_order, outcome_message, Report};
+use super::{count, display_order, is_unsafe_char, outcome_message, Report};
 use crate::model::Outcome;
 
 /// Renders the report as plain text. See the snapshot in
@@ -63,13 +63,14 @@ pub fn render_terminal(report: &Report) -> String {
     out
 }
 
-/// Escapes control characters so text from the audited flake cannot inject
-/// terminal escape sequences or fake extra lines into the report. Also used
-/// for error messages printed to standard error.
+/// Escapes control, line-separator and Unicode bidirectional-control characters
+/// so text from the audited flake cannot inject terminal escape sequences,
+/// reorder displayed text, or fake extra lines in the report. Also used for
+/// error messages printed to standard error.
 pub fn sanitize(text: &str) -> String {
     let mut result = String::new();
     for c in text.chars() {
-        if c.is_control() {
+        if is_unsafe_char(c) {
             result.push_str(&c.escape_default().to_string());
         } else {
             result.push(c);
@@ -105,6 +106,13 @@ mod tests {
     fn sanitize_escapes_tab_and_escape() {
         assert_eq!(sanitize("a\tb"), "a\\tb");
         assert_eq!(sanitize("\u{1b}"), "\\u{1b}");
+    }
+
+    #[test]
+    fn sanitize_escapes_bidi_controls_and_line_separators() {
+        assert_eq!(sanitize("a\u{202e}b"), "a\\u{202e}b");
+        assert_eq!(sanitize("a\u{2066}b\u{2069}c"), "a\\u{2066}b\\u{2069}c");
+        assert_eq!(sanitize("a\u{2028}b\u{2029}c"), "a\\u{2028}b\\u{2029}c");
     }
 
     #[test]

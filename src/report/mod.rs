@@ -17,6 +17,21 @@ pub use json::render_json;
 pub use markdown::render_markdown;
 pub use terminal::{render_terminal, sanitize};
 
+/// Characters that can spoof or corrupt terminal and Markdown output:
+/// Unicode control characters (`Cc`), line/paragraph separators (`U+2028`,
+/// `U+2029`), and Unicode bidirectional control characters (UAX #9).
+pub(crate) fn is_unsafe_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
 /// Everything a reporter needs: what was audited and what was found.
 #[derive(Debug, Clone)]
 pub struct Report {
