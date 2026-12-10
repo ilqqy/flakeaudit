@@ -1,14 +1,21 @@
-//! Monospace Design TUI theme, color-capability detection (§5.6), and exact
-//! rasterizer for the flakeaudit SVG logo.
-//!
-//! Renders the geometric mark (blue left wing `#7EBAE4`, off-white center bar
-//! and right wing `#E5E9F0`) on the terminal's native canvas (`Color::Reset`)
-//! using Unicode half-blocks (`▀`, `▄`, `█`).
+//! Monospace Design TUI theme, color-capability detection (§5.6), and
+//! embedded PNG logo rendering via the Kitty Graphics Protocol (with a clean
+//! minimalist text fallback for non-Kitty terminals).
 
 use std::io::{self, Write};
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+
+/// Embedded transparent PNG logo (`assets/logo.png`, 960×207).
+const LOGO_PNG: &[u8] = include_bytes!("../../assets/logo.png");
+pub const LOGO_WIDTH_PX: u32 = 960;
+pub const LOGO_HEIGHT_PX: u32 = 207;
+
+/// Image and placement IDs reserved for the flakeaudit logo in the Kitty
+/// Graphics Protocol.
+const KITTY_IMAGE_ID: u32 = 4242;
+const KITTY_PLACEMENT_ID: u32 = 1;
 
 /// Detected terminal color tier (Monospace Design TUI §5.6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,8 +72,8 @@ impl Theme {
     pub fn for_capability(cap: ColorCapability) -> Self {
         match cap {
             ColorCapability::TrueColor => Self {
-                primary: Color::Rgb(0x7E, 0xBA, 0xE4),     // exact SVG #7EBAE4
-                brand_white: Color::Rgb(0xE5, 0xE9, 0xF0), // exact SVG #E5E9F0
+                primary: Color::Rgb(0x7E, 0xBA, 0xE4),     // brand blue #7EBAE4
+                brand_white: Color::Rgb(0xE5, 0xE9, 0xF0), // brand off-white #E5E9F0
                 border: Color::Rgb(0x3B, 0x42, 0x52),      // quiet hairline
                 text: Color::Reset,
                 muted: Color::Rgb(0x7C, 0x86, 0x9A),
@@ -128,57 +135,16 @@ impl Theme {
     }
 }
 
-// Sharp geometric regular-hexagon mark (viewBox 0 0 256 256, centered at 128, 112).
-// Uniform 12px stroke thickness and true 30° regular-hexagon angles (not elongated).
-const LEFT_WING: &[(f64, f64)] = &[
-    (114.0, 50.0),
-    (62.0, 80.0),
-    (62.0, 144.0),
-    (114.0, 174.0),
-    (114.0, 160.0),
-    (74.0, 137.0),
-    (74.0, 87.0),
-    (114.0, 64.0),
-];
-
-const RIGHT_WING: &[(f64, f64)] = &[
-    (142.0, 50.0),
-    (194.0, 80.0),
-    (194.0, 144.0),
-    (142.0, 174.0),
-    (142.0, 160.0),
-    (182.0, 137.0),
-    (182.0, 87.0),
-    (142.0, 64.0),
-];
-
-const BAR_X0: f64 = 122.0;
-const BAR_X1: f64 = 134.0;
-const BAR_Y0: f64 = 42.0;
-const BAR_Y1: f64 = 182.0;
-
-// Tight bounding box: 132 wide x 140 tall (ratio 0.943).
-const MARK_X0: f64 = 62.0;
-const MARK_X1: f64 = 194.0;
-const MARK_Y0: f64 = 42.0;
-const MARK_Y1: f64 = 182.0;
-
-/// Pixel dimensions of the high-DPI RGBA logo uploaded to Kitty-compatible
-/// terminals (exact 2× scale of the 132×140 mark bounding box).
-pub const RGBA_WIDTH: u32 = 264;
-pub const RGBA_HEIGHT: u32 = 280;
-
-/// Image and placement IDs reserved for the flakeaudit logo in the Kitty
-/// Graphics Protocol.
-const KITTY_IMAGE_ID: u32 = 4242;
-const KITTY_PLACEMENT_ID: u32 = 1;
-
 /// Screen-space placement for the Kitty-protocol logo.
+///
+/// Only one of `cols` or `rows` is set so Kitty preserves the exact native
+/// PNG aspect ratio with zero distortion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LogoPlacement {
     pub x: u16,
     pub y: u16,
-    pub rows: u16,
+    pub cols: Option<u16>,
+    pub rows: Option<u16>,
     pub x_offset_px: u16,
 }
 
@@ -208,77 +174,41 @@ pub fn supports_kitty_graphics() -> bool {
     false
 }
 
-/// Computes the exact column width and sub-cell horizontal pixel offset for
-/// placing the `RGBA_WIDTH × RGBA_HEIGHT` logo at `rows` terminal rows while
-/// preserving its exact 112:148 aspect ratio.
-pub fn kitty_logo_geometry(rows: u16, cell_w_px: f64, cell_h_px: f64) -> (u16, u16) {
-    let target_h_px = f64::from(rows) * cell_h_px;
-    let target_w_px = target_h_px * (f64::from(RGBA_WIDTH) / f64::from(RGBA_HEIGHT));
-    let cols_f = (target_w_px / cell_w_px).ceil().max(1.0);
-    let cols = cols_f as u16;
-    let container_w_px = f64::from(cols) * cell_w_px;
-    let x_off = ((container_w_px - target_w_px) / 2.0).max(0.0).round() as u16;
-    (cols, x_off)
-}
+/// Fits the embedded banner PNG inside `max_cols × max_rows` while keeping
+/// its exact `LOGO_WIDTH_PX : LOGO_HEIGHT_PX` aspect ratio.
+///
+/// Returns `(used_cols, used_rows, x_offset_px, cols_param, rows_param)`.
+pub fn kitty_banner_geometry(
+    max_cols: u16,
+    max_rows: u16,
+    cell_w_px: f64,
+    cell_h_px: f64,
+) -> (u16, u16, u16, Option<u16>, Option<u16>) {
+    let max_cols = max_cols.max(1);
+    let max_rows = max_rows.max(1);
+    let aspect = f64::from(LOGO_WIDTH_PX) / f64::from(LOGO_HEIGHT_PX);
+    let max_w_px = f64::from(max_cols) * cell_w_px;
+    let max_h_px = f64::from(max_rows) * cell_h_px;
 
-/// Renders the sharp regular-hexagon mark into a 16× anti-aliased RGBA buffer
-/// (`width × height`) with a fully transparent background.
-pub fn rasterize_rgba(width: u32, height: u32) -> Vec<u8> {
-    let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
-    let w_f = f64::from(width);
-    let h_f = f64::from(height);
-    let span_x = MARK_X1 - MARK_X0;
-    let span_y = MARK_Y1 - MARK_Y0;
-
-    // Exact SVG colors (#7EBAE4 and #E5E9F0).
-    const ACCENT_RGB: (u32, u32, u32) = (0x7E, 0xBA, 0xE4);
-    const WHITE_RGB: (u32, u32, u32) = (0xE5, 0xE9, 0xF0);
-    const SUB: u32 = 4;
-    const SAMPLES: u32 = SUB * SUB;
-
-    for py in 0..height {
-        for px in 0..width {
-            let mut accent_hits = 0u32;
-            let mut white_hits = 0u32;
-
-            for sy in 0..SUB {
-                let v = (f64::from(py) + (f64::from(sy) + 0.5) / f64::from(SUB)) / h_f;
-                let y = MARK_Y0 + v * span_y;
-                for sx in 0..SUB {
-                    let u = (f64::from(px) + (f64::from(sx) + 0.5) / f64::from(SUB)) / w_f;
-                    let x = MARK_X0 + u * span_x;
-                    match sample_svg_point(x, y) {
-                        Some(true) => accent_hits += 1,
-                        Some(false) => white_hits += 1,
-                        None => {}
-                    }
-                }
-            }
-
-            let hits = accent_hits + white_hits;
-            if hits == 0 {
-                continue;
-            }
-            let r = (accent_hits * ACCENT_RGB.0 + white_hits * WHITE_RGB.0 + hits / 2) / hits;
-            let g = (accent_hits * ACCENT_RGB.1 + white_hits * WHITE_RGB.1 + hits / 2) / hits;
-            let b = (accent_hits * ACCENT_RGB.2 + white_hits * WHITE_RGB.2 + hits / 2) / hits;
-            let a = (hits * 255 + SAMPLES / 2) / SAMPLES;
-
-            let idx = ((py as usize) * (width as usize) + (px as usize)) * 4;
-            pixels[idx] = r as u8;
-            pixels[idx + 1] = g as u8;
-            pixels[idx + 2] = b as u8;
-            pixels[idx + 3] = a as u8;
-        }
+    if max_w_px / max_h_px >= aspect {
+        // Height-limited: fix `r = max_rows` and compute centered columns.
+        let target_w_px = max_h_px * aspect;
+        let used_cols = (target_w_px / cell_w_px).ceil().max(1.0) as u16;
+        let container_w_px = f64::from(used_cols) * cell_w_px;
+        let x_off = ((container_w_px - target_w_px) / 2.0).max(0.0).round() as u16;
+        (used_cols, max_rows, x_off, None, Some(max_rows))
+    } else {
+        // Width-limited: fix `c = max_cols` and compute needed rows.
+        let target_h_px = max_w_px / aspect;
+        let used_rows = (target_h_px / cell_h_px).ceil().max(1.0) as u16;
+        (max_cols, used_rows, 0, Some(max_cols), None)
     }
-
-    pixels
 }
 
-/// Transmits the anti-aliased RGBA logo to Kitty once (without displaying it yet).
+/// Transmits `assets/logo.png` (`f=100`, native PNG) to Kitty once without
+/// displaying it yet.
 pub fn kitty_transmit_logo(out: &mut impl Write) -> io::Result<()> {
-    let rgba = rasterize_rgba(RGBA_WIDTH, RGBA_HEIGHT);
-    let encoded = base64_encode(&rgba);
+    let encoded = base64_encode(LOGO_PNG);
     const CHUNK_SIZE: usize = 4096;
     let bytes = encoded.as_bytes();
     let total_chunks = bytes.len().div_ceil(CHUNK_SIZE);
@@ -289,7 +219,7 @@ pub fn kitty_transmit_logo(out: &mut impl Write) -> io::Result<()> {
         if idx == 0 {
             write!(
                 out,
-                "\x1b_Ga=t,f=32,s={RGBA_WIDTH},v={RGBA_HEIGHT},i={KITTY_IMAGE_ID},q=2,m={more};{payload}\x1b\\"
+                "\x1b_Ga=t,f=100,i={KITTY_IMAGE_ID},q=2,m={more};{payload}\x1b\\"
             )?;
         } else {
             write!(out, "\x1b_Gm={more};{payload}\x1b\\")?;
@@ -305,9 +235,18 @@ pub fn kitty_place_logo(out: &mut impl Write, placement: LogoPlacement) -> io::R
     let col_1 = placement.x.saturating_add(1);
     write!(
         out,
-        "\x1b7\x1b[{row_1};{col_1}H\x1b_Ga=p,i={KITTY_IMAGE_ID},p={KITTY_PLACEMENT_ID},r={},X={},C=1,q=2\x1b\\\x1b8",
-        placement.rows, placement.x_offset_px
+        "\x1b7\x1b[{row_1};{col_1}H\x1b_Ga=p,i={KITTY_IMAGE_ID},p={KITTY_PLACEMENT_ID}"
     )?;
+    if let Some(cols) = placement.cols {
+        write!(out, ",c={cols}")?;
+    }
+    if let Some(rows) = placement.rows {
+        write!(out, ",r={rows}")?;
+    }
+    if placement.x_offset_px > 0 {
+        write!(out, ",X={}", placement.x_offset_px)?;
+    }
+    write!(out, ",C=1,q=2\x1b\\\x1b8")?;
     out.flush()
 }
 
@@ -324,6 +263,39 @@ pub fn kitty_hide_logo(out: &mut impl Write) -> io::Result<()> {
 pub fn kitty_delete_logo(out: &mut impl Write) -> io::Result<()> {
     write!(out, "\x1b_Ga=d,d=I,i={KITTY_IMAGE_ID},q=2\x1b\\")?;
     out.flush()
+}
+
+/// Minimalist text fallback for terminals without Kitty Graphics Protocol.
+pub fn fallback_logo_lines(theme: Theme) -> Vec<Line<'static>> {
+    vec![
+        Line::from(vec![
+            Span::styled(
+                "f l a k e ",
+                Style::default()
+                    .fg(theme.primary)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "a u d i t",
+                Style::default()
+                    .fg(theme.brand_white)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                "═╋━━━━━━━━━━━━━━━━━━━━━━",
+                Style::default().fg(theme.brand_white),
+            ),
+            Span::styled(
+                "⬡",
+                Style::default()
+                    .fg(theme.primary)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("━", Style::default().fg(theme.brand_white)),
+        ]),
+    ]
 }
 
 /// Minimal RFC 4648 base64 encoder (avoids adding an extra crate dependency).
@@ -360,167 +332,22 @@ fn base64_encode(input: &[u8]) -> String {
     out
 }
 
-/// Returns the wordmark line (`flakeaudit`) shown beneath the mark.
-pub fn wordmark_line(theme: Theme) -> Line<'static> {
-    Line::from(vec![
-        Span::styled(
-            "flake",
-            Style::default()
-                .fg(theme.primary)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            "audit",
-            Style::default()
-                .fg(theme.brand_white)
-                .add_modifier(Modifier::BOLD),
-        ),
-    ])
-}
-
-/// Returns the hero logo (mark + `flakeaudit` wordmark) on the native terminal canvas.
-pub fn hero_logo_lines(compact: bool, theme: Theme) -> Vec<Line<'static>> {
-    let (cols, rows) = if compact { (13, 6) } else { (17, 8) };
-    let mut lines = rasterize_mark(cols, rows, theme);
-    lines.push(Line::from(""));
-    lines.push(wordmark_line(theme));
-    lines
-}
-
-/// Rasterizes the vector mark into `cols` x `rows` terminal cells using
-/// half-blocks (`cols` x `2 * rows` pixel grid).
-pub fn rasterize_mark(cols: usize, rows: usize, theme: Theme) -> Vec<Line<'static>> {
-    let px_w = cols as f64;
-    let px_h = (rows * 2) as f64;
-    let mut lines = Vec::with_capacity(rows);
-
-    for row in 0..rows {
-        let mut spans = Vec::with_capacity(cols);
-        for col in 0..cols {
-            let top = sample_pixel(col, row * 2, px_w, px_h, theme);
-            let bot = sample_pixel(col, row * 2 + 1, px_w, px_h, theme);
-
-            let span = match (top, bot) {
-                (None, None) => Span::raw(" "),
-                (Some(t), Some(b)) if t == b => Span::styled("█", Style::default().fg(t)),
-                (Some(t), Some(b)) => Span::styled("▀", Style::default().fg(t).bg(b)),
-                (Some(t), None) => Span::styled("▀", Style::default().fg(t)),
-                (None, Some(b)) => Span::styled("▄", Style::default().fg(b)),
-            };
-            spans.push(span);
-        }
-        lines.push(Line::from(spans));
-    }
-
-    lines
-}
-
-fn sample_pixel(px: usize, py: usize, px_w: f64, px_h: f64, theme: Theme) -> Option<Color> {
-    let mut accent_hits = 0u8;
-    let mut white_hits = 0u8;
-
-    for sy in [0.25, 0.75] {
-        for sx in [0.25, 0.75] {
-            let u = (px as f64 + sx) / px_w;
-            let v = (py as f64 + sy) / px_h;
-            let x = MARK_X0 + u * (MARK_X1 - MARK_X0);
-            let y = MARK_Y0 + v * (MARK_Y1 - MARK_Y0);
-            match sample_svg_point(x, y) {
-                Some(true) => accent_hits += 1,
-                Some(false) => white_hits += 1,
-                None => {}
-            }
-        }
-    }
-
-    if accent_hits + white_hits < 2 {
-        None
-    } else if accent_hits >= white_hits {
-        Some(theme.primary)
-    } else {
-        Some(theme.brand_white)
-    }
-}
-
-/// Returns `Some(true)` for left wing (`#7EBAE4`), `Some(false)` for bar/right wing (`#E5E9F0`).
-fn sample_svg_point(x: f64, y: f64) -> Option<bool> {
-    if (BAR_X0..=BAR_X1).contains(&x) && (BAR_Y0..=BAR_Y1).contains(&y) {
-        return Some(false);
-    }
-    if point_in_polygon(x, y, LEFT_WING) {
-        return Some(true);
-    }
-    if point_in_polygon(x, y, RIGHT_WING) {
-        return Some(false);
-    }
-    None
-}
-
-fn point_in_polygon(x: f64, y: f64, polygon: &[(f64, f64)]) -> bool {
-    let mut inside = false;
-    let mut prev = match polygon.last() {
-        Some(&point) => point,
-        None => return false,
-    };
-    for &(cx, cy) in polygon {
-        let (px, py) = prev;
-        let crosses_y = (cy > y) != (py > y);
-        if crosses_y {
-            let intersect_x = (px - cx) * (y - cy) / (py - cy) + cx;
-            if x < intersect_x {
-                inside = !inside;
-            }
-        }
-        prev = (cx, cy);
-    }
-    inside
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn rasterized_mark_uses_both_brand_colors_and_is_symmetric() {
-        let theme = Theme::for_capability(ColorCapability::TrueColor);
-        let lines = rasterize_mark(19, 9, theme);
-        assert_eq!(lines.len(), 9);
-        let mut saw_accent = false;
-        let mut saw_white = false;
-        for line in &lines {
-            assert_eq!(line.spans.len(), 19);
-            for span in &line.spans {
-                if span.style.fg == Some(theme.primary) || span.style.bg == Some(theme.primary) {
-                    saw_accent = true;
-                }
-                if span.style.fg == Some(theme.brand_white)
-                    || span.style.bg == Some(theme.brand_white)
-                {
-                    saw_white = true;
-                }
-            }
-            for i in 0..9 {
-                let left = line.spans[i].content.as_ref();
-                let right = line.spans[18 - i].content.as_ref();
-                assert_eq!(left, right, "asymmetry at col {i}");
-            }
-        }
-        assert!(saw_accent);
-        assert!(saw_white);
+    fn embedded_logo_is_a_valid_png() {
+        assert!(LOGO_PNG.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(LOGO_PNG.len() > 1000);
     }
 
     #[test]
-    fn hero_logo_includes_wordmark() {
+    fn fallback_logo_contains_wordmark() {
         let theme = Theme::for_capability(ColorCapability::TrueColor);
-        let lines = hero_logo_lines(false, theme);
-        let last: String = lines
-            .last()
-            .unwrap()
-            .spans
-            .iter()
-            .map(|s| s.content.as_ref())
-            .collect();
-        assert_eq!(last, "flakeaudit");
+        let lines = fallback_logo_lines(theme);
+        let first: String = lines[0].spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(first, "f l a k e a u d i t");
     }
 
     #[test]
@@ -541,34 +368,39 @@ mod tests {
     }
 
     #[test]
-    fn rgba_logo_has_transparent_corners_and_both_brand_colors() {
-        let rgba = rasterize_rgba(66, 70);
-        assert_eq!(rgba.len(), 66 * 70 * 4);
-        // Top-left corner is outside the hexagon -> fully transparent.
-        assert_eq!(&rgba[0..4], &[0, 0, 0, 0]);
-        // Center pixel is on the vertical bar -> opaque off-white #E5E9F0.
-        let center = (35 * 66 + 33) * 4;
-        assert_eq!(&rgba[center..center + 4], &[0xE5, 0xE9, 0xF0, 255]);
-        // Left vertical edge of left wing -> opaque blue #7EBAE4.
-        let left_wing = (35 * 66 + 3) * 4;
-        assert_eq!(&rgba[left_wing..left_wing + 4], &[0x7E, 0xBA, 0xE4, 255]);
+    fn kitty_banner_geometry_respects_bounds_and_aspect_ratio() {
+        // Width-limited: 60 cols x 9px = 540px wide -> ~116px tall -> 7 rows at 17px/row.
+        let (cols, rows, x_off, c_param, r_param) = kitty_banner_geometry(60, 10, 9.0, 17.0);
+        assert_eq!(cols, 60);
+        assert_eq!(rows, 7);
+        assert_eq!(x_off, 0);
+        assert_eq!(c_param, Some(60));
+        assert_eq!(r_param, None);
+
+        // Height-limited: 120 cols x 4 rows -> 4 * 17 = 68px tall -> ~315px wide -> 36 cols.
+        let (cols, rows, _, c_param, r_param) = kitty_banner_geometry(120, 4, 9.0, 17.0);
+        assert_eq!(rows, 4);
+        assert!(cols <= 40);
+        assert_eq!(c_param, None);
+        assert_eq!(r_param, Some(4));
     }
 
     #[test]
-    fn kitty_transmit_and_place_emit_valid_quiet_escapes() {
+    fn kitty_place_emits_quiet_escape_with_single_dimension() {
         let mut buf = Vec::new();
         kitty_place_logo(
             &mut buf,
             LogoPlacement {
                 x: 10,
                 y: 3,
-                rows: 9,
-                x_offset_px: 4,
+                cols: Some(60),
+                rows: None,
+                x_offset_px: 0,
             },
         )
         .unwrap();
         let text = String::from_utf8(buf).unwrap();
         assert!(text.contains("\x1b[4;11H"));
-        assert!(text.contains("a=p,i=4242,p=1,r=9,X=4,C=1,q=2"));
+        assert!(text.contains("a=p,i=4242,p=1,c=60,C=1,q=2"));
     }
 }

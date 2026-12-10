@@ -22,7 +22,7 @@ use crate::model::{Finding, Outcome, Severity};
 use crate::report::{outcome_message, sanitize};
 
 use super::app::{App, ExportModal, Filter, Screen, SetupFocus};
-use super::logo::{hero_logo_lines, kitty_logo_geometry, wordmark_line, LogoPlacement, Theme};
+use super::logo::{fallback_logo_lines, kitty_banner_geometry, LogoPlacement, Theme};
 
 const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -89,25 +89,25 @@ fn draw_shell(
     (body, footer)
 }
 
-fn draw_hero_logo(frame: &mut Frame, app: &mut App, area: Rect, compact: bool, mark_rows: u16) {
+fn draw_hero_logo(frame: &mut Frame, app: &mut App, area: Rect, max_cols: u16, max_rows: u16) {
     let theme = app.theme;
-    if app.kitty_graphics && area.height >= mark_rows + 2 {
-        let (cols, x_offset_px) =
-            kitty_logo_geometry(mark_rows, app.cell_size_px.0, app.cell_size_px.1);
-        let mark_x = area.x + area.width.saturating_sub(cols) / 2;
+    if app.kitty_graphics && area.height >= 2 {
+        let (used_cols, _used_rows, x_offset_px, cols, rows) = kitty_banner_geometry(
+            area.width.min(max_cols),
+            area.height.min(max_rows),
+            app.cell_size_px.0,
+            app.cell_size_px.1,
+        );
+        let mark_x = area.x + area.width.saturating_sub(used_cols) / 2;
         app.logo_placement = Some(LogoPlacement {
             x: mark_x,
             y: area.y,
-            rows: mark_rows,
+            cols,
+            rows,
             x_offset_px,
         });
-        let wordmark_y = area.y.saturating_add(mark_rows + 1);
-        frame.render_widget(
-            Paragraph::new(wordmark_line(theme)).alignment(Alignment::Center),
-            Rect::new(area.x, wordmark_y, area.width, 1),
-        );
     } else {
-        let lines = hero_logo_lines(compact, theme);
+        let lines = fallback_logo_lines(theme);
         frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center), area);
     }
 }
@@ -140,11 +140,15 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
     let theme = app.theme;
     let (body, footer) = draw_shell(frame, theme, area, brand_title(theme, None), None);
 
-    let compact_logo = body.height < 26;
-    let mark_rows: u16 = if compact_logo { 6 } else { 8 };
-    let logo_h = mark_rows + 2; // mark + blank line + wordmark
-
     let col_w = body.width.saturating_sub(4).min(64);
+    let max_logo_rows: u16 = if body.height < 24 { 5 } else { 8 };
+    let logo_h = if app.kitty_graphics {
+        let (_, used_rows, _, _, _) =
+            kitty_banner_geometry(col_w, max_logo_rows, app.cell_size_px.0, app.cell_size_px.1);
+        used_rows + 1
+    } else {
+        3
+    };
     let has_presets = !app.presets.is_empty();
     let has_error = app.setup_error.is_some();
     let has_hosts = !app.hosts.is_empty() || app.loading_hosts;
@@ -182,8 +186,8 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
         ])
         .split(col);
 
-    // 1. Hero SVG mark + wordmark (native Kitty RGBA image or half-block fallback)
-    draw_hero_logo(frame, app, rows[0], compact_logo, mark_rows);
+    // 1. Hero banner logo (native Kitty PNG or minimalist text fallback)
+    draw_hero_logo(frame, app, rows[0], col_w, max_logo_rows);
 
     // 2. Quiet subtitle
     frame.render_widget(
@@ -434,10 +438,18 @@ fn draw_auditing(frame: &mut Frame, app: &mut App, area: Rect) {
     );
     let (body, footer) = draw_shell(frame, theme, area, brand_title(theme, Some(subtitle)), None);
 
-    let show_logo = body.height >= 16;
-    let mark_rows: u16 = 6;
-    let logo_h = if show_logo { mark_rows + 2 } else { 0 };
     let col_w = body.width.saturating_sub(6).min(56);
+    let show_logo = body.height >= 14;
+    let max_logo_rows: u16 = 6;
+    let logo_h = if !show_logo {
+        0
+    } else if app.kitty_graphics {
+        let (_, used_rows, _, _, _) =
+            kitty_banner_geometry(col_w, max_logo_rows, app.cell_size_px.0, app.cell_size_px.1);
+        used_rows
+    } else {
+        2
+    };
     let block_h = logo_h + if show_logo { 2 } else { 0 } + 5;
     let top = body.y + body.height.saturating_sub(block_h) / 2;
     let x = body.x + body.width.saturating_sub(col_w) / 2;
@@ -447,8 +459,8 @@ fn draw_auditing(frame: &mut Frame, app: &mut App, area: Rect) {
             frame,
             app,
             Rect::new(x, top, col_w, logo_h),
-            true,
-            mark_rows,
+            col_w,
+            max_logo_rows,
         );
     }
 
