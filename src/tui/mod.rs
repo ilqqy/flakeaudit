@@ -30,11 +30,12 @@ mod ui;
 
 use app::App;
 use logo::{
-    kitty_delete_logo, kitty_hide_logo, kitty_place_logo, kitty_transmit_logo,
-    supports_kitty_graphics, LogoPlacement,
+    kitty_apply_placement, kitty_delete_logo, kitty_transmit_logo, supports_kitty_graphics,
+    LogoPlacement,
 };
 
 const TICK_RATE: Duration = Duration::from_millis(80);
+const INTRO_TICK_RATE: Duration = Duration::from_millis(25);
 
 /// Runs the interactive TUI and restores the terminal before returning.
 pub fn run_tui(
@@ -59,14 +60,16 @@ pub fn run_tui(
             .context("could not draw the terminal frame")?;
 
         if app.kitty_graphics && app.logo_placement != last_placement {
-            let _ = match app.logo_placement {
-                Some(placement) => kitty_place_logo(&mut io::stdout(), placement),
-                None => kitty_hide_logo(&mut io::stdout()),
-            };
+            let _ = kitty_apply_placement(&mut io::stdout(), last_placement, app.logo_placement);
             last_placement = app.logo_placement;
         }
 
-        let timeout = TICK_RATE.saturating_sub(last_tick.elapsed());
+        let frame_rate = if app.intro_active() {
+            INTRO_TICK_RATE
+        } else {
+            TICK_RATE
+        };
+        let timeout = frame_rate.saturating_sub(last_tick.elapsed());
         if event::poll(timeout).context("could not poll terminal events")? {
             match event::read().context("could not read terminal event")? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => app.handle_key(key),
@@ -80,7 +83,7 @@ pub fn run_tui(
             }
         }
 
-        if last_tick.elapsed() >= TICK_RATE {
+        if last_tick.elapsed() >= frame_rate {
             app.on_tick();
             last_tick = Instant::now();
         } else {

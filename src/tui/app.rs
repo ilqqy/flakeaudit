@@ -266,6 +266,8 @@ pub struct App {
 
     // Animation & layout
     pub tick: u64,
+    pub intro_started_at: Instant,
+    pub intro_done: bool,
     pub theme: Theme,
     pub kitty_graphics: bool,
     pub cell_size_px: (f64, f64),
@@ -323,6 +325,8 @@ impl App {
             export_modal: None,
             toast: None,
             tick: 0,
+            intro_started_at: Instant::now(),
+            intro_done: initial_host.is_some(),
             theme: Theme::detect(),
             kitty_graphics: false,
             cell_size_px: (10.0, 20.0),
@@ -348,12 +352,39 @@ impl App {
     /// Advances animations, expires old toasts, and drains worker events.
     pub fn on_tick(&mut self) {
         self.tick = self.tick.wrapping_add(1);
+        if !self.intro_done && self.intro_started_at.elapsed().as_secs_f64() >= 1.15 {
+            self.intro_done = true;
+        }
         if let Some(toast) = &self.toast {
             if toast.created_at.elapsed().as_secs() >= 4 {
                 self.toast = None;
             }
         }
         self.drain_worker_events();
+    }
+
+    pub fn intro_active(&self) -> bool {
+        !self.intro_done && self.screen == Screen::Setup
+    }
+
+    /// Cubic ease-out progress (`0.0..=1.0`) for the rapier piercing thrust.
+    pub fn intro_rapier_progress(&self) -> f64 {
+        if self.intro_done {
+            return 1.0;
+        }
+        let elapsed = self.intro_started_at.elapsed().as_secs_f64();
+        let t = ((elapsed - 0.08) / 0.56).clamp(0.0, 1.0);
+        1.0 - (1.0 - t).powi(3)
+    }
+
+    /// Smooth ease-out progress (`0.0..=1.0`) for the trailing `flakeaudit` ASCII reveal.
+    pub fn intro_ascii_progress(&self) -> f64 {
+        if self.intro_done {
+            return 1.0;
+        }
+        let elapsed = self.intro_started_at.elapsed().as_secs_f64();
+        let t = ((elapsed - 0.22) / 0.88).clamp(0.0, 1.0);
+        1.0 - (1.0 - t).powi(2)
     }
 
     pub fn drain_worker_events(&mut self) {
@@ -444,6 +475,7 @@ impl App {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
+        self.intro_done = true;
         // Ctrl+C always quits cleanly from anywhere.
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             self.cancel_active_job();
@@ -475,6 +507,7 @@ impl App {
 
     /// Handles bracketed paste events (including drag-and-drop from file managers).
     pub fn handle_paste(&mut self, pasted: &str) {
+        self.intro_done = true;
         if self.export_modal.is_some() {
             let cleaned = pasted.trim();
             if let Some(modal) = &mut self.export_modal {
@@ -501,6 +534,9 @@ impl App {
     }
 
     pub fn handle_mouse(&mut self, mouse: MouseEvent) {
+        if matches!(mouse.kind, MouseEventKind::Down(_)) {
+            self.intro_done = true;
+        }
         if self.show_help || self.export_modal.is_some() {
             return;
         }

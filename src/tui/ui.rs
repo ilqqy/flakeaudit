@@ -22,7 +22,9 @@ use crate::model::{Finding, Outcome, Severity};
 use crate::report::{outcome_message, sanitize};
 
 use super::app::{App, ExportModal, Filter, Screen, SetupFocus};
-use super::logo::{fallback_logo_lines, kitty_banner_geometry, LogoPlacement, Theme};
+use super::logo::{
+    ascii_wordmark_lines, fallback_rapier_line, kitty_banner_geometry, LogoPlacement, Theme,
+};
 
 const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -89,8 +91,20 @@ fn draw_shell(
     (body, footer)
 }
 
-fn draw_hero_logo(frame: &mut Frame, app: &mut App, area: Rect, max_cols: u16, max_rows: u16) {
+fn draw_hero_logo(
+    frame: &mut Frame,
+    app: &mut App,
+    area: Rect,
+    max_cols: u16,
+    max_rows: u16,
+    animate: bool,
+) {
     let theme = app.theme;
+    let thrust = if animate {
+        app.intro_rapier_progress()
+    } else {
+        1.0
+    };
     if app.kitty_graphics && area.height >= 2 {
         let (used_cols, _used_rows, x_offset_px, cols, rows) = kitty_banner_geometry(
             area.width.min(max_cols),
@@ -99,16 +113,31 @@ fn draw_hero_logo(frame: &mut Frame, app: &mut App, area: Rect, max_cols: u16, m
             app.cell_size_px.1,
         );
         let mark_x = area.x + area.width.saturating_sub(used_cols) / 2;
-        app.logo_placement = Some(LogoPlacement {
-            x: mark_x,
-            y: area.y,
-            cols,
-            rows,
-            x_offset_px,
-        });
+        if animate && thrust < 0.999 {
+            let rapier_cols = ((f64::from(used_cols)) * thrust).round() as u16;
+            app.logo_placement = Some(LogoPlacement::Thrust {
+                x: mark_x,
+                y: area.y,
+                full_cols: used_cols,
+                rapier_cols: rapier_cols.min(used_cols),
+                x_offset_px,
+                hex_cols: cols,
+                hex_rows: rows,
+            });
+        } else {
+            app.logo_placement = Some(LogoPlacement::Static {
+                x: mark_x,
+                y: area.y,
+                cols,
+                rows,
+                x_offset_px,
+            });
+        }
     } else {
-        let lines = fallback_logo_lines(theme);
-        frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center), area);
+        frame.render_widget(
+            Paragraph::new(fallback_rapier_line(theme, thrust)).alignment(Alignment::Center),
+            area,
+        );
     }
 }
 
@@ -143,6 +172,8 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
     let col_w = body.width.saturating_sub(4).min(64);
     let banner_max_cols = col_w;
     let max_logo_rows: u16 = if body.height < 24 { 4 } else { 6 };
+    let show_ascii = body.height >= 16 && col_w >= 39;
+    let ascii_h: u16 = if show_ascii { 3 } else { 0 };
     let logo_h = if app.kitty_graphics {
         let (_, used_rows, _, _, _) = kitty_banner_geometry(
             banner_max_cols,
@@ -152,7 +183,7 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
         );
         used_rows
     } else {
-        2
+        1
     };
     let has_presets = !app.presets.is_empty();
     let has_error = app.setup_error.is_some();
@@ -169,7 +200,7 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
         0
     };
 
-    let content_h = logo_h + 1 + 3 + presets_h + error_h + hosts_h;
+    let content_h = ascii_h + logo_h + 1 + 3 + presets_h + error_h + hosts_h;
     let top_pad = body.height.saturating_sub(content_h) / 3;
     let col = Rect {
         x: body.x + body.width.saturating_sub(col_w) / 2,
@@ -181,19 +212,29 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(logo_h),
-            Constraint::Length(1), // clean 1-row breathing space below the logo
-            Constraint::Length(3), // crisp Mono Level 1 input box
+            Constraint::Length(ascii_h), // blue-white `flakeaudit` ASCII art
+            Constraint::Length(logo_h),  // piercing rapier + hexagon
+            Constraint::Length(1),       // clean 1-row breathing space below logo
+            Constraint::Length(3),       // crisp Mono Level 1 input box
             Constraint::Length(presets_h),
             Constraint::Length(error_h),
             Constraint::Min(hosts_h),
         ])
         .split(col);
 
-    // 1. Hero banner logo (proportioned slightly narrower than the input box)
-    draw_hero_logo(frame, app, rows[0], banner_max_cols, max_logo_rows);
+    // 1. Blue-white `flakeaudit` ASCII art emerging behind the rapier thrust
+    if show_ascii {
+        let ascii_lines = ascii_wordmark_lines(theme, app.intro_ascii_progress());
+        frame.render_widget(
+            Paragraph::new(ascii_lines).alignment(Alignment::Center),
+            rows[0],
+        );
+    }
 
-    // 2. Level 1 single-line flake input panel (anchors cleanly over transparent terminals)
+    // 2. Hero rapier + hexagon logo (animated thrust on startup, static at rest)
+    draw_hero_logo(frame, app, rows[1], banner_max_cols, max_logo_rows, true);
+
+    // 3. Level 1 single-line flake input panel (anchors cleanly over transparent terminals)
     let input_focused =
         app.setup_focus == SetupFocus::FlakeInput && !app.show_help && app.export_modal.is_none();
     let input_border_style = if input_focused {
@@ -226,8 +267,8 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
         .border_style(input_border_style)
         .title_top(input_title)
         .title_top(input_right_title.alignment(Alignment::Right));
-    let inner = input_block.inner(rows[2]);
-    frame.render_widget(input_block, rows[2]);
+    let inner = input_block.inner(rows[3]);
+    frame.render_widget(input_block, rows[3]);
 
     let prompt_w: u16 = 3; // " ▸ "
     let field_w = inner.width.saturating_sub(prompt_w.saturating_add(1));
@@ -272,19 +313,19 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
             frame.set_cursor_position((cx, field_rect.y));
         }
     }
-    app.areas.flake_input = rows[2];
+    app.areas.flake_input = rows[3];
 
-    // 3. Detected local flakes (only shown when local flakes actually exist)
-    if has_presets && rows[3].height > 0 {
-        let mut x = rows[3].x.saturating_add(1);
-        let y = rows[3].y;
-        let max_x = rows[3].x.saturating_add(rows[3].width);
+    // 4. Detected local flakes (only shown when local flakes actually exist)
+    if has_presets && rows[4].height > 0 {
+        let mut x = rows[4].x.saturating_add(1);
+        let y = rows[4].y;
+        let max_x = rows[4].x.saturating_add(rows[4].width);
 
         let label = "local  ";
         let lw = u16::try_from(label.len()).unwrap_or(7);
         frame.render_widget(
             Paragraph::new(Span::styled(label, theme.label_style())),
-            Rect::new(x, y, lw.min(rows[3].width), 1),
+            Rect::new(x, y, lw.min(rows[4].width), 1),
         );
         x = x.saturating_add(lw);
 
@@ -309,18 +350,18 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
         }
     }
 
-    // 4. Inline error message (§5.3: symbol + text + red)
+    // 5. Inline error message (§5.3: symbol + text + red)
     if let Some(error) = &app.setup_error {
         let err = Paragraph::new(Line::from(vec![
             Span::styled("✗ ", Style::default().fg(theme.error)),
             Span::styled(sanitize(error), Style::default().fg(theme.error)),
         ]))
         .wrap(Wrap { trim: true });
-        frame.render_widget(err, rows[4]);
+        frame.render_widget(err, rows[5]);
     }
 
-    // 5. Hosts list (clean borderless section with reverse-video selection §7.2)
-    if has_hosts && rows[5].height >= 2 {
+    // 6. Hosts list (clean borderless section with reverse-video selection §7.2)
+    if has_hosts && rows[6].height >= 2 {
         if app.loading_hosts {
             let spinner = spinner_frame(app.tick);
             frame.render_widget(
@@ -334,7 +375,7 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
                         theme.label_style(),
                     ),
                 ])),
-                Rect::new(rows[5].x, rows[5].y.saturating_add(1), rows[5].width, 1),
+                Rect::new(rows[6].x, rows[6].y.saturating_add(1), rows[6].width, 1),
             );
         } else {
             let list_focused = app.setup_focus == SetupFocus::HostList;
@@ -344,7 +385,7 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
                 .map(sanitize)
                 .unwrap_or_default();
 
-            let header_y = rows[5].y.saturating_add(1);
+            let header_y = rows[6].y.saturating_add(1);
             let header = Line::from(vec![
                 Span::styled(
                     format!("hosts ({})", app.hosts.len()),
@@ -360,16 +401,16 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
             ]);
             frame.render_widget(
                 Paragraph::new(header),
-                Rect::new(rows[5].x, header_y, rows[5].width, 1),
+                Rect::new(rows[6].x, header_y, rows[6].width, 1),
             );
 
             let list_y = header_y.saturating_add(1);
-            let list_h = rows[5]
+            let list_h = rows[6]
                 .y
-                .saturating_add(rows[5].height)
+                .saturating_add(rows[6].height)
                 .saturating_sub(list_y);
             if list_h > 0 {
-                let list_rect = Rect::new(rows[5].x, list_y, rows[5].width, list_h);
+                let list_rect = Rect::new(rows[6].x, list_y, rows[6].width, list_h);
                 let items: Vec<ListItem> = app
                     .hosts
                     .iter()
@@ -458,6 +499,7 @@ fn draw_auditing(frame: &mut Frame, app: &mut App, area: Rect) {
             Rect::new(x, top, col_w, logo_h),
             banner_max_cols,
             max_logo_rows,
+            false,
         );
     }
 
