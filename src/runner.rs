@@ -4,7 +4,7 @@
 //! [`audit`] does the I/O (it asks the loader for option values), and
 //! [`run_rules`] is a pure function from loaded values to findings.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic;
 
 use serde_json::Value;
@@ -18,13 +18,36 @@ use crate::model::{Finding, Outcome, Rule};
 /// the rules that read that option.
 pub type Values = HashMap<String, Result<Value, LoadError>>;
 
+/// Progress update emitted by [`audit_with_progress`] before each `nix eval`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditProgress {
+    /// Option path about to be evaluated.
+    pub option_path: String,
+    /// Number of option evaluations completed so far.
+    pub completed: usize,
+    /// Current total number of option evaluations expected for this audit.
+    /// May shrink once `applies_if` options evaluate to `false`.
+    pub total: usize,
+}
+
 /// Loads what `rules` need through `loader`, then runs them.
 ///
 /// Each option is evaluated at most once, even when several rules read it.
 /// Options of rules that do not apply (for example SSH settings when sshd is
 /// off) are never evaluated, since every `nix eval` costs time.
 pub fn audit(loader: &Loader, rules: &[Rule]) -> Vec<Finding> {
+    audit_with_progress(loader, rules, |_| true)
+}
+
+/// Like [`audit`], calling `on_progress` before each `nix eval`.
+///
+/// Returning `false` from `on_progress` stops loading further options early.
+pub fn audit_with_progress<F>(loader: &Loader, rules: &[Rule], mut on_progress: F) -> Vec<Finding>
+where
+    F: FnMut(AuditProgress) -> bool,
+{
     let mut values = Values::new();
+    let mut cancelled = false;
     // The first round loads the `applies_if` options and the options of
     // rules without one. The second round loads the options of the rules
     // that turned out to apply. Every round adds at least one new path, so
@@ -35,11 +58,54 @@ pub fn audit(loader: &Loader, rules: &[Rule]) -> Vec<Finding> {
             break;
         }
         for path in paths {
+            let completed = values.len();
+            let total = completed + remaining_option_count(rules, &values);
+            if !on_progress(AuditProgress {
+                option_path: path.clone(),
+                completed,
+                total,
+            }) {
+                cancelled = true;
+                break;
+            }
             let result = loader.eval_option(&path);
             values.insert(path, result);
         }
+        if cancelled {
+            break;
+        }
     }
     run_rules(rules, &values)
+}
+
+/// Counts distinct option paths still needed (or potentially needed) given the
+/// values already loaded.
+pub fn remaining_option_count(rules: &[Rule], values: &Values) -> usize {
+    let mut remaining: HashSet<&str> = HashSet::new();
+    for rule in rules {
+        match &rule.applies_if {
+            None => {
+                if !values.contains_key(&rule.option_path) {
+                    remaining.insert(&rule.option_path);
+                }
+            }
+            Some(condition) => match values.get(condition) {
+                None => {
+                    remaining.insert(condition);
+                    if !values.contains_key(&rule.option_path) {
+                        remaining.insert(&rule.option_path);
+                    }
+                }
+                Some(Ok(Value::Bool(true))) => {
+                    if !values.contains_key(&rule.option_path) {
+                        remaining.insert(&rule.option_path);
+                    }
+                }
+                Some(_) => {}
+            },
+        }
+    }
+    remaining.len()
 }
 
 /// Returns the option paths that are needed next and not yet in `values`,
@@ -278,5 +344,21 @@ mod tests {
         assert!(options_to_load(&rules, &disabled).is_empty());
         let broken = values(&[("s.enable", Err(LoadError::NixNotFound))]);
         assert!(options_to_load(&rules, &broken).is_empty());
+    }
+
+    #[test]
+    fn remaining_option_count_shrinks_when_conditions_are_false() {
+        let rules = [
+            rule("A", "s.a", Some("s.enable")),
+            rule("B", "s.b", Some("s.enable")),
+            rule("C", "c", None),
+        ];
+        assert_eq!(remaining_option_count(&rules, &Values::new()), 4);
+
+        let disabled = values(&[("s.enable", Ok(json!(false)))]);
+        assert_eq!(remaining_option_count(&rules, &disabled), 1);
+
+        let enabled = values(&[("s.enable", Ok(json!(true))), ("c", Ok(json!(true)))]);
+        assert_eq!(remaining_option_count(&rules, &enabled), 2);
     }
 }

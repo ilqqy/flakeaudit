@@ -9,24 +9,49 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::Value;
 
+/// A temporary directory that removes itself when dropped, even if a test fails.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(test_name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "flakeaudit-test-{}-{}",
+            std::process::id(),
+            test_name
+        ));
+        if dir.exists() {
+            fs::remove_dir_all(&dir).unwrap();
+        }
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Deref for TempDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Copies the `flake.nix` of a fixture into a fresh directory and returns
 /// that directory. The result is a plain path flake that does not depend on
 /// git. The directory is named after the test, so tests never share one.
-fn copy_flake(fixture: &str, test_name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "flakeaudit-test-{}-{}",
-        std::process::id(),
-        test_name
-    ));
-    if dir.exists() {
-        fs::remove_dir_all(&dir).unwrap();
-    }
-    fs::create_dir_all(&dir).unwrap();
+fn copy_flake(fixture: &str, test_name: &str) -> TempDir {
+    let dir = TempDir::new(test_name);
 
     let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
@@ -90,7 +115,6 @@ fn hardened_host_passes_every_rule() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr_text(&output));
     assert!(stdout_text(&output)
         .contains("16 rules: 0 failed, 0 could not be checked, 16 passed, 0 not applicable"));
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -107,7 +131,6 @@ fn weak_host_reports_each_kind_of_outcome() {
     assert_eq!(outcomes["KERNEL-003"], "error");
     assert_eq!(outcomes["SSH-002"], "pass");
     assert!(json_message(&output.stdout, "KERNEL-003").contains("synthetic evaluation failure"));
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -117,7 +140,6 @@ fn fail_on_critical_still_fails_for_a_critical_rule() {
 
     // SSH-001 is critical and fails, so the exit code stays 1.
     assert_eq!(output.status.code(), Some(1), "{}", stderr_text(&output));
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -130,7 +152,6 @@ fn ssh_rules_are_not_applicable_when_sshd_is_off() {
     for id in ["SSH-001", "SSH-002", "SSH-003", "SSH-004", "SSH-005"] {
         assert_eq!(outcomes[id], "not_applicable", "{id}");
     }
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -144,7 +165,6 @@ fn empty_host_cannot_be_checked_and_exits_three() {
     for (id, outcome) in &outcomes {
         assert_eq!(outcome, "error", "{id}");
     }
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -156,7 +176,6 @@ fn missing_host_option_lists_the_hosts_and_exits_two() {
     let stderr = stderr_text(&output);
     assert!(stderr.contains("hardened"), "{stderr}");
     assert!(stderr.contains("weak"), "{stderr}");
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -165,7 +184,6 @@ fn unknown_host_exits_two() {
     let output = run_host(&dir, "doesnotexist", &[]);
 
     assert_eq!(output.status.code(), Some(2));
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -174,6 +192,32 @@ fn flake_reference_with_a_hash_is_rejected() {
 
     assert_eq!(output.status.code(), Some(2));
     assert!(stderr_text(&output).contains('#'));
+}
+
+#[test]
+fn invalid_host_is_rejected_before_running_nix() {
+    let output = run(&[
+        "--flake",
+        "/nonexistent/flakeaudit-must-not-be-evaluated",
+        "--host",
+        "bad.host",
+    ]);
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = stderr_text(&output);
+    assert!(stderr.contains("host name"), "{stderr}");
+}
+
+#[test]
+fn tui_flag_without_a_tty_exits_two() {
+    let output = run(&["--tui"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr_text(&output).contains("interactive terminal"),
+        "{}",
+        stderr_text(&output)
+    );
 }
 
 #[test]
@@ -192,21 +236,13 @@ fn decoys_under_packages_do_not_shadow_the_real_hosts() {
         "{}",
         stderr_text(&list)
     );
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn control_characters_in_nix_errors_are_escaped_on_stderr() {
     // Written here instead of as a fixture file, because the flake must
     // contain a raw backspace and a raw C1 control character (U+009B, CSI).
-    let dir = std::env::temp_dir().join(format!(
-        "flakeaudit-test-{}-control_characters",
-        std::process::id()
-    ));
-    if dir.exists() {
-        fs::remove_dir_all(&dir).unwrap();
-    }
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("control_characters");
     fs::write(
         dir.join("flake.nix"),
         "{ outputs = { self }: { nixosConfigurations = throw \"A\u{8}B\u{9b}31m\"; }; }\n",
@@ -219,7 +255,6 @@ fn control_characters_in_nix_errors_are_escaped_on_stderr() {
     assert!(!stderr.contains('\u{8}'), "{stderr:?}");
     assert!(!stderr.contains('\u{9b}'), "{stderr:?}");
     assert!(stderr.contains("A\\u{8}B\\u{9b}31m"), "{stderr:?}");
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -229,7 +264,6 @@ fn audit_does_not_write_a_lock_file() {
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_text(&output));
     assert!(!dir.join("flake.lock").exists());
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -250,5 +284,4 @@ fn stock_nixos_host_has_no_unreadable_options() {
     for (id, outcome) in &outcomes {
         assert_ne!(outcome, "error", "{id}");
     }
-    fs::remove_dir_all(&dir).unwrap();
 }

@@ -7,7 +7,7 @@
 //! - 3: nothing failed, but a rule at or above `--fail-on` could not be
 //!   checked. An unreadable setting is never treated as a pass.
 
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, ValueEnum};
@@ -17,6 +17,7 @@ use crate::model::{Finding, Outcome, Severity};
 use crate::report::{render_json, render_markdown, render_terminal, Report};
 use crate::rules::all_rules;
 use crate::runner::audit;
+use crate::tui::run_tui;
 
 pub const EXIT_OK: u8 = 0;
 pub const EXIT_FAILED: u8 = 1;
@@ -49,6 +50,11 @@ pub struct Args {
     /// or critical.
     #[arg(long, value_name = "SEVERITY", default_value = "low", value_parser = parse_severity)]
     pub fail_on: Severity,
+
+    /// Launch the interactive terminal UI (also starts automatically when run
+    /// in a terminal without `--host`).
+    #[arg(long)]
+    pub tui: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -69,19 +75,44 @@ fn parse_severity(text: &str) -> Result<Severity, String> {
 /// Runs the audit described by `args`, writes the report to standard output
 /// and returns the exit code. An `Err` means the audit could not run.
 pub fn run(args: &Args) -> Result<u8> {
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let auto_tui = interactive && args.host.is_none() && args.format == Format::Terminal;
+
+    if args.tui || auto_tui {
+        if !interactive {
+            bail!("--tui requires an interactive terminal");
+        }
+        let initial_flake = if args.flake != "." || args.host.is_some() {
+            Some(args.flake.clone())
+        } else {
+            None
+        };
+        return run_tui(initial_flake, args.host.clone(), args.fail_on);
+    }
+
+    // Validate the host name before running Nix, so invalid arguments fail
+    // immediately without evaluating the flake or fetching inputs.
+    let target = match &args.host {
+        Some(host) => Some((host.as_str(), Loader::new(&args.flake, host)?)),
+        None => None,
+    };
+
     let hosts = list_hosts(&args.flake)
         .with_context(|| format!("could not list the hosts of flake {:?}", args.flake))?;
 
-    let Some(host) = &args.host else {
+    let Some((host, loader)) = target else {
         // Host names come from the flake, so print them with {:?}: that
         // escapes control characters instead of sending them to the terminal.
-        eprintln!(
+        // Ignore broken-pipe errors on stderr instead of panicking.
+        let _ = writeln!(
+            io::stderr(),
             "flakeaudit: choose a host with --host. Hosts in {:?}: {:?}",
-            args.flake, hosts
+            args.flake,
+            hosts
         );
         return Ok(EXIT_USAGE);
     };
-    if !hosts.contains(host) {
+    if !hosts.iter().any(|candidate| candidate == host) {
         bail!(
             "flake {:?} has no host {:?}; its hosts are {:?}",
             args.flake,
@@ -90,15 +121,17 @@ pub fn run(args: &Args) -> Result<u8> {
         );
     }
 
-    let loader = Loader::new(&args.flake, host)?;
     // Progress goes to standard error so it never mixes with a JSON report.
-    eprintln!("flakeaudit: auditing host {host:?}, one `nix eval` per option...");
+    let _ = writeln!(
+        io::stderr(),
+        "flakeaudit: auditing host {host:?}, one `nix eval` per option..."
+    );
     let findings = audit(&loader, &all_rules());
     let code = exit_code(&findings, args.fail_on);
 
     let report = Report {
         flake: args.flake.clone(),
-        host: host.clone(),
+        host: host.to_string(),
         findings,
     };
     let text = match args.format {
@@ -106,10 +139,13 @@ pub fn run(args: &Args) -> Result<u8> {
         Format::Json => render_json(&report),
         Format::Markdown => render_markdown(&report),
     };
-    // write_all instead of print!: print! panics when the reader has gone
-    // away (for example `flakeaudit ... | head -1`), this returns an error.
-    io::stdout()
+    // write_all + flush instead of print!: print! panics when the reader has
+    // gone away (for example `flakeaudit ... | head -1`), and flush catches
+    // write errors (such as ENOSPC) that stay hidden in the stdout buffer.
+    let mut stdout = io::stdout().lock();
+    stdout
         .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
         .context("could not write the report")?;
 
     Ok(code)
@@ -210,6 +246,13 @@ mod tests {
         assert_eq!(args.host, None);
         assert_eq!(args.format, Format::Terminal);
         assert_eq!(args.fail_on, Severity::Low);
+        assert!(!args.tui);
+    }
+
+    #[test]
+    fn parses_tui_flag() {
+        let args = Args::try_parse_from(["flakeaudit", "--tui"]).unwrap();
+        assert!(args.tui);
     }
 
     #[test]

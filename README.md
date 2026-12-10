@@ -46,15 +46,24 @@ The binary is `target/release/flakeaudit`.
 ## Usage
 
 ```text
-flakeaudit [--flake <FLAKE>] [--host <HOST>] [--format <FORMAT>] [--fail-on <SEVERITY>]
+flakeaudit [--flake <FLAKE>] [--host <HOST>] [--format <FORMAT>] [--fail-on <SEVERITY>] [--tui]
 ```
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--flake` | `.` | Flake to audit: a path such as `.` or `/etc/nixos`, or a flake reference such as `github:owner/repo`. |
-| `--host` | none | Host to audit, a name under `nixosConfigurations`. Without it, the hosts of the flake are listed. |
+| `--host` | none | Host to audit, a name under `nixosConfigurations`. Without it, launches the interactive TUI in a terminal (or lists hosts when piped/non-interactive). |
 | `--format` | `terminal` | Report format: `terminal`, `json` or `markdown`. |
 | `--fail-on` | `low` | Lowest severity that makes the exit code nonzero: `low`, `medium`, `high` or `critical`. |
+| `--tui` | `false` | Launch the interactive terminal UI (also starts automatically when run in a terminal without `--host`). |
+
+### Interactive TUI
+
+Run `flakeaudit` in a terminal (or pass `--tui` with `--flake`/`--host`) to open the interactive interface:
+
+- Type, paste, or drag-and-drop a flake directory, `flake.nix` file, or flake reference (including `flake#host`).
+- Local flakes (`.`, `/etc/nixos`, `~/nixos`, etc.) are auto-detected for one-click / `Alt+1..9` selection.
+- Watch live per-option evaluation progress, filter findings by outcome (`1`–`5` / `Tab`), inspect full rationale and NixOS fixes, toggle `--fail-on` (`s`), re-run (`r`), switch hosts (`h`) or flakes (`f`), and export Markdown/JSON reports (`e`).
 
 The report goes to standard output. Progress and the host list go to standard error, so they do not mix with a JSON report.
 
@@ -170,7 +179,6 @@ nix develop -c cargo test --test cli -- --ignored
   - FW-002: an open port range in `allowedTCPPortRanges`, or a port opened per interface.
   - KERNEL-003: `boot.kernel.sysctl."kernel.kexec_load_disabled"` forced back to false; `protectKernelImage` only sets it with `mkDefault`.
   - AUDIT-001: `security.audit.enable` forced to false while auditd is on.
-  - KERNEL-001 and KERNEL-002 look up the dotted sysctl keys only; the same key written with slashes (`kernel/kptr_restrict`) is not seen.
 - **nixpkgs version.** Option names, types and defaults were verified against nixpkgs `fe13242` (nixos-unstable, 2026-10-15). On other versions an option may be named differently; that shows up as an error, not as a pass.
 - **SSH.** The SSH rules read `services.openssh.settings` only; `services.openssh.extraConfig` is not parsed. NixOS appends it after the generated settings and sshd uses the first value it reads, so a setting with a value wins. But a setting left `null` can be set by `extraConfig`, and a `Match` block in `extraConfig` can turn passwords back on for some users or addresses; in both cases the SSH rules can pass although sshd accepts what they check against. `PermitRootLogin = "prohibit-password"` (the NixOS default) passes: root can still log in with a key.
 - **Firewall.** FW-002 reads only `networking.firewall.allowedTCPPorts`. Ports opened per interface, port ranges, UDP ports and hand-written iptables or nftables rules are not checked. Most NixOS services with an `openFirewall` option add their ports to `allowedTCPPorts`, so those are covered; a few open UDP ports or port ranges instead, and those are not.
@@ -179,7 +187,7 @@ nix develop -c cargo test --test cli -- --ignored
 - **Error detection.** Nix has no machine-readable error codes for evaluation, so the loader tells "option missing" from other failures by matching Nix's English error text. If a future Nix changes that text, a missing option is reported as an evaluation failure. Either way it is an error, never a pass. The message shown is the last `error:` line Nix printed; code in the flake can choose that text (for example with `throw`), so treat it as a hint, not as proof of the cause.
 - **Speed.** Each option is a separate `nix eval` process that evaluates the host again. A full audit takes seconds to minutes, depending on the configuration and on Nix's evaluation cache. There is no timeout: an evaluation that never ends hangs the audit, so run it under a job timeout in CI (the included workflow uses 30 minutes).
 - **Host names.** Hosts whose names contain characters other than letters, digits, `-` and `_` (for example a `.`) are rejected.
-- **Report escaping.** The terminal report escapes control characters but not Unicode bidirectional-control characters (for example U+202E), which some terminals use to reorder text. In Markdown, URLs and mentions such as `@user` in a message are not escaped; posted as a GitHub comment, they may become links or notify people.
+- **Report escaping.** In Markdown, URLs and mentions such as `@user` in a message are not escaped; posted as a GitHub comment, they may become links or notify people.
 - **Panics.** A panicking check becomes an error outcome. This relies on unwinding; a build with `panic = "abort"` would stop the whole run.
 
 ## Future work
