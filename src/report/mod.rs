@@ -7,7 +7,7 @@
 
 use std::cmp::Reverse;
 
-use crate::model::{Finding, Outcome};
+use crate::model::{Finding, Outcome, Severity};
 
 mod json;
 mod markdown;
@@ -63,6 +63,80 @@ pub fn count(findings: &[Finding]) -> Counts {
         }
     }
     counts
+}
+
+/// Severity-weighted security score (`0..=100`) and letter grade (`A+`..`F`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SecurityScore {
+    pub score: u8,
+    pub grade: &'static str,
+    pub passed: usize,
+    pub applicable: usize,
+}
+
+/// Computes a severity-weighted security score across all applicable findings.
+///
+/// Weights: Critical=4, High=3, Medium=2, Low=1. `NotApplicable` findings are
+/// excluded; `Error` findings count against the score (fail-closed). Any
+/// `Critical` failure caps the letter grade at `C`.
+pub fn security_score(findings: &[Finding]) -> SecurityScore {
+    let mut earned: usize = 0;
+    let mut possible: usize = 0;
+    let mut passed: usize = 0;
+    let mut applicable: usize = 0;
+    let mut has_critical_fail = false;
+
+    for finding in findings {
+        let weight = match finding.rule.severity {
+            Severity::Critical => 4,
+            Severity::High => 3,
+            Severity::Medium => 2,
+            Severity::Low => 1,
+        };
+        match finding.outcome {
+            Outcome::Pass => {
+                earned += weight;
+                possible += weight;
+                passed += 1;
+                applicable += 1;
+            }
+            Outcome::Fail(_) => {
+                possible += weight;
+                applicable += 1;
+                if finding.rule.severity == Severity::Critical {
+                    has_critical_fail = true;
+                }
+            }
+            Outcome::Error(_) => {
+                possible += weight;
+                applicable += 1;
+            }
+            Outcome::NotApplicable(_) => {}
+        }
+    }
+
+    let score = (earned * 100 + possible / 2)
+        .checked_div(possible)
+        .unwrap_or(100)
+        .min(100) as u8;
+    let mut grade = match score {
+        100 if earned == possible && possible > 0 => "A+",
+        90..=100 => "A",
+        80..=89 => "B",
+        65..=79 => "C",
+        50..=64 => "D",
+        _ => "F",
+    };
+    if has_critical_fail && matches!(grade, "A+" | "A" | "B") {
+        grade = "C";
+    }
+
+    SecurityScore {
+        score,
+        grade,
+        passed,
+        applicable,
+    }
 }
 
 /// Lowercase name of an outcome, used in JSON and as a sort key.
@@ -259,5 +333,35 @@ mod tests {
             .map(|f| f.rule.id.as_str())
             .collect();
         assert_eq!(ids, vec!["CRIT", "LOW", "LOW2", "ERR", "PASS", "NA"]);
+    }
+
+    #[test]
+    fn security_score_weights_severities_and_caps_critical_failures() {
+        let all_pass = vec![
+            finding("A", Severity::High, Outcome::Pass),
+            finding(
+                "B",
+                Severity::Low,
+                Outcome::NotApplicable("off".to_string()),
+            ),
+        ];
+        let s = security_score(&all_pass);
+        assert_eq!(s.score, 100);
+        assert_eq!(s.grade, "A+");
+        assert_eq!(s.applicable, 1);
+
+        // Even with high numeric pass weight, a critical failure caps the grade at C.
+        let crit_fail = vec![
+            finding("A", Severity::Critical, Outcome::Fail("root".to_string())),
+            finding("B", Severity::High, Outcome::Pass),
+            finding("C", Severity::High, Outcome::Pass),
+            finding("D", Severity::High, Outcome::Pass),
+            finding("E", Severity::High, Outcome::Pass),
+            finding("F", Severity::High, Outcome::Pass),
+            finding("G", Severity::High, Outcome::Pass),
+        ];
+        let s2 = security_score(&crit_fail);
+        assert!(s2.score >= 80);
+        assert_eq!(s2.grade, "C");
     }
 }

@@ -32,8 +32,8 @@ mod ui;
 
 use app::App;
 use logo::{
-    kitty_apply_placement, kitty_delete_logo, kitty_transmit_logo, supports_kitty_graphics,
-    LogoPlacement,
+    base64_encode, kitty_apply_placement, kitty_delete_logo, kitty_transmit_logo,
+    supports_kitty_graphics, LogoPlacement,
 };
 
 const IDLE_TICK_RATE: Duration = Duration::from_millis(80);
@@ -73,6 +73,10 @@ pub fn run_tui(
         if draw_res.is_ok() && app.kitty_graphics && app.logo_placement != last_placement {
             let _ = kitty_apply_placement(&mut io::stdout(), last_placement, app.logo_placement);
             last_placement = app.logo_placement;
+        }
+        if let Some(text) = app.pending_osc52.take() {
+            let encoded = base64_encode(text.as_bytes());
+            let _ = write!(io::stdout(), "\x1b]52;c;{encoded}\x07");
         }
         let _ = io::stdout().write_all(b"\x1b[?2026l");
         let _ = io::stdout().flush();

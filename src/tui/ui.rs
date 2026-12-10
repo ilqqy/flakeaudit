@@ -604,35 +604,44 @@ fn draw_results(frame: &mut Frame, app: &mut App, area: Rect) {
         sanitize(&app.active_host),
         sanitize(&app.active_flake)
     );
-    let verdict = match exit_code(&app.findings, app.fail_on) {
-        EXIT_OK => Some(Line::from(vec![
-            Span::raw(" "),
-            Span::styled(
-                format!("✓ PASS ({})", app.fail_on.as_str()),
-                Style::default().fg(theme.ok).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" ──", theme.border_style()),
-        ])),
-        EXIT_FAILED => Some(Line::from(vec![
-            Span::raw(" "),
-            Span::styled(
-                format!("✗ FAIL ({})", app.fail_on.as_str()),
-                Style::default()
-                    .fg(theme.error)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" ──", theme.border_style()),
-        ])),
-        EXIT_UNCHECKED => Some(Line::from(vec![
-            Span::raw(" "),
-            Span::styled(
-                format!("⚠ UNCHECKED ({})", app.fail_on.as_str()),
-                Style::default().fg(theme.warn).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" ──", theme.border_style()),
-        ])),
+    let score = app.score();
+    let score_color = match score.grade {
+        "A+" | "A" => theme.ok,
+        "B" => theme.primary,
+        "C" => theme.warn,
+        _ => theme.error,
+    };
+    let verdict_span = match exit_code(&app.findings, app.fail_on) {
+        EXIT_OK => Some(Span::styled(
+            format!("✓ PASS ({})", app.fail_on.as_str()),
+            Style::default().fg(theme.ok).add_modifier(Modifier::BOLD),
+        )),
+        EXIT_FAILED => Some(Span::styled(
+            format!("✗ FAIL ({})", app.fail_on.as_str()),
+            Style::default()
+                .fg(theme.error)
+                .add_modifier(Modifier::BOLD),
+        )),
+        EXIT_UNCHECKED => Some(Span::styled(
+            format!("⚠ UNCHECKED ({})", app.fail_on.as_str()),
+            Style::default().fg(theme.warn).add_modifier(Modifier::BOLD),
+        )),
         _ => None,
     };
+    let verdict = verdict_span.map(|v| {
+        Line::from(vec![
+            Span::raw(" "),
+            Span::styled(
+                format!("{} {}%", score.grade, score.score),
+                Style::default()
+                    .fg(score_color)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" · ", theme.label_style()),
+            v,
+            Span::styled(" ──", theme.border_style()),
+        ])
+    });
 
     let (body, footer) = draw_shell(
         frame,
@@ -690,18 +699,27 @@ fn draw_results(frame: &mut Frame, app: &mut App, area: Rect) {
         draw_finding_details(frame, app, bot_rect);
     }
 
-    let hints: &[(&str, &str)] = &[
-        ("↑/↓", "move"),
-        ("1-5", "filter"),
-        ("J/K", "scroll"),
-        ("s", "threshold"),
-        ("r", "rerun"),
-        ("h", "host"),
-        ("f", "flake"),
-        ("e", "export"),
-        ("?", "help"),
-        ("q", "quit"),
-    ];
+    let hints: &[(&str, &str)] = if app.search_active {
+        &[
+            ("Enter", "apply"),
+            ("Ctrl+U", "clear"),
+            ("↑/↓", "move"),
+            ("Esc", "cancel"),
+        ]
+    } else {
+        &[
+            ("↑/↓", "move"),
+            ("/", "search"),
+            ("y", "copy fix"),
+            ("1-5", "filter"),
+            ("J/K", "scroll"),
+            ("s", "threshold"),
+            ("r", "rerun"),
+            ("e", "export"),
+            ("?", "help"),
+            ("q", "quit"),
+        ]
+    };
     draw_footer(frame, app, footer, hints);
 }
 
@@ -742,22 +760,66 @@ fn draw_filter_strip(frame: &mut Frame, app: &mut App, area: Rect) {
         x = x.saturating_add(w).saturating_add(1);
     }
 
-    let threshold = format!("fail-on: {} ", app.fail_on.as_str());
-    let tw = u16::try_from(threshold.chars().count()).unwrap_or(0);
-    if max_x.saturating_sub(x) > tw {
-        let rect = Rect::new(max_x.saturating_sub(tw), area.y, tw, 1);
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled("fail-on: ", theme.label_style()),
-                Span::styled(
-                    format!("{} ", app.fail_on.as_str()),
-                    Style::default()
-                        .fg(severity_color(app.fail_on, theme))
-                        .add_modifier(Modifier::BOLD),
-                ),
-            ])),
-            rect,
-        );
+    if app.search_active || !app.search_query.is_empty() {
+        let clean_q = sanitize(&app.search_query);
+        let avail = max_x.saturating_sub(x).saturating_sub(1);
+        if avail >= 4 {
+            let max_chars = usize::from(avail.saturating_sub(2));
+            let shown: String = clean_q
+                .chars()
+                .rev()
+                .take(max_chars)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            let text_w = u16::try_from(shown.chars().count()).unwrap_or(0);
+            let box_w = text_w.saturating_add(2).min(avail);
+            let sx = max_x.saturating_sub(box_w).saturating_sub(1);
+            let slash_style = if app.search_active {
+                Style::default()
+                    .fg(theme.primary)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                theme.label_style()
+            };
+            let q_style = if app.search_active {
+                Style::default().fg(theme.text)
+            } else {
+                Style::default().fg(theme.primary)
+            };
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled("/", slash_style),
+                    Span::styled(shown, q_style),
+                ])),
+                Rect::new(sx, area.y, box_w, 1),
+            );
+            if app.search_active && !app.show_help && app.export_modal.is_none() {
+                let cx = sx.saturating_add(1).saturating_add(text_w);
+                if cx < max_x {
+                    frame.set_cursor_position((cx, area.y));
+                }
+            }
+        }
+    } else {
+        let threshold = format!("fail-on: {} ", app.fail_on.as_str());
+        let tw = u16::try_from(threshold.chars().count()).unwrap_or(0);
+        if max_x.saturating_sub(x) > tw {
+            let rect = Rect::new(max_x.saturating_sub(tw), area.y, tw, 1);
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled("fail-on: ", theme.label_style()),
+                    Span::styled(
+                        format!("{} ", app.fail_on.as_str()),
+                        Style::default()
+                            .fg(severity_color(app.fail_on, theme))
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ])),
+                rect,
+            );
+        }
     }
 }
 
@@ -1168,7 +1230,7 @@ fn draw_export_modal(frame: &mut Frame, modal: &ExportModal, theme: Theme, area:
 }
 
 fn draw_help_modal(frame: &mut Frame, theme: Theme, area: Rect) {
-    let popup = centered_rect(60, 17, area);
+    let popup = centered_rect(64, 19, area);
     render_scrim(frame, popup);
     frame.render_widget(Clear, popup);
     render_shadow(frame, popup, area);
@@ -1195,6 +1257,8 @@ fn draw_help_modal(frame: &mut Frame, theme: Theme, area: Rect) {
         ("Enter", "Load hosts / audit selected host"),
         ("↑/↓  j/k", "Move selection"),
         ("J/K  PgUp/Dn", "Scroll details"),
+        ("/", "Live search rules / options"),
+        ("y", "Copy NixOS fix snippet to clipboard"),
         ("1..5  Tab", "Filter All / Fail / Error / Pass / N/A"),
         ("s", "Cycle --fail-on severity threshold"),
         ("r", "Re-run audit on current host"),

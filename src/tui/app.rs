@@ -2,7 +2,9 @@
 //! export modal, and background worker orchestration.
 
 use std::fs;
+use std::io::Write;
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -15,7 +17,10 @@ use ratatui::widgets::ListState;
 
 use crate::loader::{list_hosts, LoadError, Loader};
 use crate::model::{Finding, Outcome, Severity};
-use crate::report::{count, display_order, render_json, render_markdown, Counts, Report};
+use crate::report::{
+    count, display_order, outcome_message, render_json, render_markdown, security_score, Counts,
+    Report, SecurityScore,
+};
 use crate::rules::all_rules;
 use crate::runner::{audit_with_progress, AuditProgress};
 
@@ -256,6 +261,8 @@ pub struct App {
     pub fail_on: Severity,
     pub findings: Vec<Finding>,
     pub filter: Filter,
+    pub search_query: String,
+    pub search_active: bool,
     pub finding_state: ListState,
     pub detail_scroll: u16,
 
@@ -263,6 +270,7 @@ pub struct App {
     pub show_help: bool,
     pub export_modal: Option<ExportModal>,
     pub toast: Option<Toast>,
+    pub pending_osc52: Option<String>,
 
     // Animation & layout
     pub tick: u64,
@@ -319,11 +327,14 @@ impl App {
             fail_on,
             findings: Vec::new(),
             filter: Filter::All,
+            search_query: String::new(),
+            search_active: false,
             finding_state: ListState::default(),
             detail_scroll: 0,
             show_help: false,
             export_modal: None,
             toast: None,
+            pending_osc52: None,
             tick: 0,
             intro_started_at: Instant::now(),
             intro_done: initial_host.is_some(),
@@ -484,6 +495,8 @@ impl App {
                     self.active_host = host;
                     self.findings = findings;
                     self.filter = Filter::All;
+                    self.search_query.clear();
+                    self.search_active = false;
                     self.detail_scroll = 0;
                     self.select_first_filtered();
                     self.screen = Screen::Results;
@@ -537,6 +550,16 @@ impl App {
             if let Some(modal) = &mut self.export_modal {
                 insert_str_at(&mut modal.path, &mut modal.cursor, cleaned);
                 modal.error = None;
+            }
+            return;
+        }
+
+        if self.screen == Screen::Results && self.search_active {
+            let cleaned = pasted.trim();
+            if !cleaned.is_empty() {
+                self.search_query.push_str(cleaned);
+                self.detail_scroll = 0;
+                self.select_first_filtered();
             }
             return;
         }
@@ -807,12 +830,54 @@ impl App {
     }
 
     fn handle_results_key(&mut self, key: KeyEvent) {
+        if self.search_active {
+            match key.code {
+                KeyCode::Esc => {
+                    self.search_active = false;
+                    self.search_query.clear();
+                    self.detail_scroll = 0;
+                    self.select_first_filtered();
+                }
+                KeyCode::Enter => {
+                    self.search_active = false;
+                }
+                KeyCode::Backspace => {
+                    self.search_query.pop();
+                    self.detail_scroll = 0;
+                    self.select_first_filtered();
+                }
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.search_query.clear();
+                    self.detail_scroll = 0;
+                    self.select_first_filtered();
+                }
+                KeyCode::Down => self.select_next_finding(),
+                KeyCode::Up => self.select_prev_finding(),
+                KeyCode::Char(c)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
+                    self.search_query.push(c);
+                    self.detail_scroll = 0;
+                    self.select_first_filtered();
+                }
+                _ => {}
+            }
+            return;
+        }
+
         match key.code {
             KeyCode::Char('q') => {
                 self.should_quit = true;
             }
             KeyCode::Char('?') => {
                 self.show_help = true;
+            }
+            KeyCode::Char('/') => {
+                self.search_active = true;
+            }
+            KeyCode::Char('y') => {
+                self.copy_selected_fix();
             }
             KeyCode::Down | KeyCode::Char('j') => {
                 self.select_next_finding();
@@ -871,6 +936,11 @@ impl App {
                     SetupFocus::HostList
                 };
             }
+            KeyCode::Esc if !self.search_query.is_empty() => {
+                self.search_query.clear();
+                self.detail_scroll = 0;
+                self.select_first_filtered();
+            }
             KeyCode::Char('f') | KeyCode::Esc => {
                 self.screen = Screen::Setup;
                 self.setup_focus = SetupFocus::FlakeInput;
@@ -880,6 +950,19 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    pub fn copy_selected_fix(&mut self) {
+        let Some((id, fix)) = self
+            .selected_finding()
+            .map(|f| (f.rule.id.clone(), f.rule.fix.clone()))
+        else {
+            return;
+        };
+        if !copy_to_system_clipboard(&fix) {
+            self.pending_osc52 = Some(fix);
+        }
+        self.set_toast(format!("Copied fix for {id} to clipboard"), false);
     }
 
     fn handle_export_key(&mut self, key: KeyEvent) {
@@ -1067,10 +1150,30 @@ impl App {
         count(&self.findings)
     }
 
+    pub fn score(&self) -> SecurityScore {
+        security_score(&self.findings)
+    }
+
     pub fn filtered_findings(&self) -> Vec<&Finding> {
+        let query = self.search_query.trim().to_ascii_lowercase();
         display_order(&self.findings)
             .into_iter()
             .filter(|finding| self.filter.matches(&finding.outcome))
+            .filter(|finding| {
+                if query.is_empty() {
+                    return true;
+                }
+                let msg = outcome_message(&finding.outcome).unwrap_or("");
+                finding.rule.id.to_ascii_lowercase().contains(&query)
+                    || finding.rule.title.to_ascii_lowercase().contains(&query)
+                    || finding
+                        .rule
+                        .option_path
+                        .to_ascii_lowercase()
+                        .contains(&query)
+                    || finding.rule.rationale.to_ascii_lowercase().contains(&query)
+                    || msg.to_ascii_lowercase().contains(&query)
+            })
             .collect()
     }
 
@@ -1151,6 +1254,48 @@ impl App {
             created_at: Instant::now(),
         });
     }
+}
+
+fn copy_to_system_clipboard(text: &str) -> bool {
+    let candidates: &[(&str, &[&str])] = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        &[
+            ("wl-copy", &[]),
+            ("xclip", &["-selection", "clipboard"]),
+            ("xsel", &["--clipboard", "--input"]),
+        ]
+    } else if cfg!(target_os = "macos") {
+        &[("pbcopy", &[])]
+    } else {
+        &[
+            ("xclip", &["-selection", "clipboard"]),
+            ("xsel", &["--clipboard", "--input"]),
+            ("wl-copy", &[]),
+        ]
+    };
+
+    for (cmd, args) in candidates {
+        let Ok(mut child) = Command::new(cmd)
+            .args(*args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            continue;
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            if stdin.write_all(text.as_bytes()).is_err() {
+                let _ = child.kill();
+                continue;
+            }
+        }
+        if let Ok(status) = child.wait() {
+            if status.success() {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn next_severity(severity: Severity) -> Severity {
@@ -1340,5 +1485,26 @@ mod tests {
         assert_eq!(modal.path, "flakeaudit-web01.json");
         modal.toggle_format("web01");
         assert_eq!(modal.path, "flakeaudit-web01.md");
+    }
+
+    #[test]
+    fn search_filters_findings_across_id_title_and_option_path() {
+        let mut app = App::new(None, None, Severity::Low);
+        let rules = all_rules();
+        app.findings = rules
+            .into_iter()
+            .map(|rule| Finding {
+                rule,
+                outcome: Outcome::Pass,
+            })
+            .collect();
+
+        app.search_query = "openssh".to_string();
+        let ssh_matches = app.filtered_findings();
+        assert!(!ssh_matches.is_empty());
+        assert!(ssh_matches.iter().all(|f| f.rule.id.starts_with("SSH-")));
+
+        app.search_query = "NIX-001".to_string();
+        assert_eq!(app.filtered_findings().len(), 1);
     }
 }
