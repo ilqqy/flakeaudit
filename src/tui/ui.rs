@@ -158,7 +158,7 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
     let has_error = app.setup_error.is_some();
     let has_hosts = !app.hosts.is_empty() || app.loading_hosts;
 
-    let presets_h = 1; // detected local flakes or quiet examples line
+    let presets_h = if has_presets { 1 } else { 0 };
     let error_h = if has_error { 2 } else { 0 };
     let hosts_h = if app.loading_hosts {
         2
@@ -274,53 +274,38 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
     }
     app.areas.flake_input = rows[2];
 
-    // 3. Detected local flakes (or quiet usage examples when none detected)
-    if rows[3].height > 0 {
+    // 3. Detected local flakes (only shown when local flakes actually exist)
+    if has_presets && rows[3].height > 0 {
         let mut x = rows[3].x.saturating_add(1);
         let y = rows[3].y;
         let max_x = rows[3].x.saturating_add(rows[3].width);
 
-        if has_presets {
-            let label = "local  ";
-            let lw = u16::try_from(label.len()).unwrap_or(7);
-            frame.render_widget(
-                Paragraph::new(Span::styled(label, theme.label_style())),
-                Rect::new(x, y, lw.min(rows[3].width), 1),
-            );
-            x = x.saturating_add(lw);
+        let label = "local  ";
+        let lw = u16::try_from(label.len()).unwrap_or(7);
+        frame.render_widget(
+            Paragraph::new(Span::styled(label, theme.label_style())),
+            Rect::new(x, y, lw.min(rows[3].width), 1),
+        );
+        x = x.saturating_add(lw);
 
-            for (i, preset) in app.presets.iter().enumerate() {
-                let chip = format!("[{}] {}", i + 1, sanitize(preset));
-                let cw = u16::try_from(chip.chars().count()).unwrap_or(0);
-                if x.saturating_add(cw) > max_x {
-                    break;
-                }
-                let chip_rect = Rect::new(x, y, cw, 1);
-                let is_current = app.flake_input == *preset;
-                let style = if is_current {
-                    Style::default()
-                        .fg(theme.primary)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(theme.muted)
-                };
-                frame.render_widget(Paragraph::new(Span::styled(chip, style)), chip_rect);
-                app.areas.preset_chips.push((chip_rect, preset.clone()));
-                x = x.saturating_add(cw).saturating_add(3);
+        for (i, preset) in app.presets.iter().enumerate() {
+            let chip = format!("[{}] {}", i + 1, sanitize(preset));
+            let cw = u16::try_from(chip.chars().count()).unwrap_or(0);
+            if x.saturating_add(cw) > max_x {
+                break;
             }
-        } else {
-            let hint_line = Line::from(vec![
-                Span::styled("e.g.  ", theme.label_style()),
-                Span::styled(".", Style::default().fg(theme.muted)),
-                Span::styled("   ", theme.label_style()),
-                Span::styled("/etc/nixos", Style::default().fg(theme.muted)),
-                Span::styled("   ", theme.label_style()),
-                Span::styled("github:owner/repo", Style::default().fg(theme.muted)),
-            ]);
-            frame.render_widget(
-                Paragraph::new(hint_line),
-                Rect::new(x, y, max_x.saturating_sub(x), 1),
-            );
+            let chip_rect = Rect::new(x, y, cw, 1);
+            let is_current = app.flake_input == *preset;
+            let style = if is_current {
+                Style::default()
+                    .fg(theme.primary)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme.muted)
+            };
+            frame.render_widget(Paragraph::new(Span::styled(chip, style)), chip_rect);
+            app.areas.preset_chips.push((chip_rect, preset.clone()));
+            x = x.saturating_add(cw).saturating_add(3);
         }
     }
 
