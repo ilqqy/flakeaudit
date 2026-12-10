@@ -19,7 +19,7 @@ use crate::report::{count, display_order, render_json, render_markdown, Counts, 
 use crate::rules::all_rules;
 use crate::runner::{audit_with_progress, AuditProgress};
 
-use super::logo::Theme;
+use super::logo::{LogoPlacement, Theme};
 
 /// Which main screen is currently displayed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,6 +267,9 @@ pub struct App {
     // Animation & layout
     pub tick: u64,
     pub theme: Theme,
+    pub kitty_graphics: bool,
+    pub cell_size_px: (f64, f64),
+    pub logo_placement: Option<LogoPlacement>,
     pub areas: LayoutAreas,
 
     // Background worker coordination
@@ -321,6 +324,9 @@ impl App {
             toast: None,
             tick: 0,
             theme: Theme::detect(),
+            kitty_graphics: false,
+            cell_size_px: (10.0, 20.0),
+            logo_placement: None,
             areas: LayoutAreas::default(),
             worker_tx,
             worker_rx,

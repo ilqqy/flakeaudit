@@ -22,7 +22,7 @@ use crate::model::{Finding, Outcome, Severity};
 use crate::report::{outcome_message, sanitize};
 
 use super::app::{App, ExportModal, Filter, Screen, SetupFocus};
-use super::logo::{hero_logo_lines, Theme};
+use super::logo::{hero_logo_lines, kitty_logo_geometry, wordmark_line, LogoPlacement, Theme};
 
 const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -38,6 +38,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     app.areas.host_list = Rect::default();
     app.areas.findings_list = Rect::default();
     app.areas.details_pane = Rect::default();
+    app.logo_placement = None;
 
     match app.screen {
         Screen::Setup => draw_setup(frame, app, area),
@@ -46,8 +47,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 
     if let Some(modal) = app.export_modal.clone() {
+        app.logo_placement = None;
         draw_export_modal(frame, &modal, app.theme, area);
     } else if app.show_help {
+        app.logo_placement = None;
         draw_help_modal(frame, app.theme, area);
     }
 }
@@ -86,6 +89,29 @@ fn draw_shell(
     (body, footer)
 }
 
+fn draw_hero_logo(frame: &mut Frame, app: &mut App, area: Rect, compact: bool, mark_rows: u16) {
+    let theme = app.theme;
+    if app.kitty_graphics && area.height >= mark_rows + 2 {
+        let (cols, x_offset_px) =
+            kitty_logo_geometry(mark_rows, app.cell_size_px.0, app.cell_size_px.1);
+        let mark_x = area.x + area.width.saturating_sub(cols) / 2;
+        app.logo_placement = Some(LogoPlacement {
+            x: mark_x,
+            y: area.y,
+            rows: mark_rows,
+            x_offset_px,
+        });
+        let wordmark_y = area.y.saturating_add(mark_rows + 1);
+        frame.render_widget(
+            Paragraph::new(wordmark_line(theme)).alignment(Alignment::Center),
+            Rect::new(area.x, wordmark_y, area.width, 1),
+        );
+    } else {
+        let lines = hero_logo_lines(compact, theme);
+        frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center), area);
+    }
+}
+
 fn brand_title(theme: Theme, suffix: Option<String>) -> Line<'static> {
     let mut spans = vec![
         Span::styled("── ", theme.border_style()),
@@ -115,8 +141,8 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
     let (body, footer) = draw_shell(frame, theme, area, brand_title(theme, None), None);
 
     let compact_logo = body.height < 26;
-    let logo_lines = hero_logo_lines(compact_logo, theme);
-    let logo_h = u16::try_from(logo_lines.len()).unwrap_or(11);
+    let mark_rows: u16 = if compact_logo { 6 } else { 9 };
+    let logo_h = mark_rows + 2; // mark + blank line + wordmark
 
     let col_w = body.width.saturating_sub(4).min(64);
     let has_presets = !app.presets.is_empty();
@@ -156,11 +182,8 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
         ])
         .split(col);
 
-    // 1. Hero SVG mark + wordmark
-    frame.render_widget(
-        Paragraph::new(logo_lines).alignment(Alignment::Center),
-        rows[0],
-    );
+    // 1. Hero SVG mark + wordmark (native Kitty RGBA image or half-block fallback)
+    draw_hero_logo(frame, app, rows[0], compact_logo, mark_rows);
 
     // 2. Quiet subtitle
     frame.render_widget(
@@ -402,7 +425,7 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
     draw_footer(frame, app, footer, &hints);
 }
 
-fn draw_auditing(frame: &mut Frame, app: &App, area: Rect) {
+fn draw_auditing(frame: &mut Frame, app: &mut App, area: Rect) {
     let theme = app.theme;
     let subtitle = format!(
         "{} ({})",
@@ -412,21 +435,20 @@ fn draw_auditing(frame: &mut Frame, app: &App, area: Rect) {
     let (body, footer) = draw_shell(frame, theme, area, brand_title(theme, Some(subtitle)), None);
 
     let show_logo = body.height >= 16;
-    let logo_lines = if show_logo {
-        hero_logo_lines(true, theme)
-    } else {
-        Vec::new()
-    };
-    let logo_h = u16::try_from(logo_lines.len()).unwrap_or(0);
+    let mark_rows: u16 = 6;
+    let logo_h = if show_logo { mark_rows + 2 } else { 0 };
     let col_w = body.width.saturating_sub(6).min(56);
     let block_h = logo_h + if show_logo { 2 } else { 0 } + 5;
     let top = body.y + body.height.saturating_sub(block_h) / 2;
     let x = body.x + body.width.saturating_sub(col_w) / 2;
 
     if show_logo {
-        frame.render_widget(
-            Paragraph::new(logo_lines).alignment(Alignment::Center),
+        draw_hero_logo(
+            frame,
+            app,
             Rect::new(x, top, col_w, logo_h),
+            true,
+            mark_rows,
         );
     }
 

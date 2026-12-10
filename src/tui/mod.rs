@@ -16,7 +16,7 @@ use crossterm::event::{
 };
 use crossterm::execute;
 use crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+    disable_raw_mode, enable_raw_mode, window_size, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
@@ -29,6 +29,10 @@ pub mod logo;
 mod ui;
 
 use app::App;
+use logo::{
+    kitty_delete_logo, kitty_hide_logo, kitty_place_logo, kitty_transmit_logo,
+    supports_kitty_graphics, LogoPlacement,
+};
 
 const TICK_RATE: Duration = Duration::from_millis(80);
 
@@ -41,6 +45,12 @@ pub fn run_tui(
     let mut guard = TerminalGuard::enter()?;
     let mut app = App::new(initial_flake, initial_host, fail_on);
 
+    if supports_kitty_graphics() && kitty_transmit_logo(&mut io::stdout()).is_ok() {
+        app.kitty_graphics = true;
+        app.cell_size_px = detect_cell_size_px();
+    }
+
+    let mut last_placement: Option<LogoPlacement> = None;
     let mut last_tick = Instant::now();
     while !app.should_quit {
         guard
@@ -48,13 +58,24 @@ pub fn run_tui(
             .draw(|frame| ui::draw(frame, &mut app))
             .context("could not draw the terminal frame")?;
 
+        if app.kitty_graphics && app.logo_placement != last_placement {
+            let _ = match app.logo_placement {
+                Some(placement) => kitty_place_logo(&mut io::stdout(), placement),
+                None => kitty_hide_logo(&mut io::stdout()),
+            };
+            last_placement = app.logo_placement;
+        }
+
         let timeout = TICK_RATE.saturating_sub(last_tick.elapsed());
         if event::poll(timeout).context("could not poll terminal events")? {
             match event::read().context("could not read terminal event")? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => app.handle_key(key),
                 Event::Paste(text) => app.handle_paste(&text),
                 Event::Mouse(mouse) => app.handle_mouse(mouse),
-                Event::Resize(_, _) => {}
+                Event::Resize(_, _) if app.kitty_graphics => {
+                    app.cell_size_px = detect_cell_size_px();
+                    last_placement = None;
+                }
                 _ => {}
             }
         }
@@ -69,6 +90,18 @@ pub fn run_tui(
 
     app.cancel_active_job();
     Ok(EXIT_OK)
+}
+
+fn detect_cell_size_px() -> (f64, f64) {
+    if let Ok(ws) = window_size() {
+        if ws.width > 0 && ws.height > 0 && ws.columns > 0 && ws.rows > 0 {
+            return (
+                f64::from(ws.width) / f64::from(ws.columns),
+                f64::from(ws.height) / f64::from(ws.rows),
+            );
+        }
+    }
+    (10.0, 20.0)
 }
 
 /// Owns the raw-mode alternate-screen terminal and guarantees restoration on
@@ -111,6 +144,9 @@ impl Drop for TerminalGuard {
 }
 
 fn restore_terminal() {
+    if supports_kitty_graphics() {
+        let _ = kitty_delete_logo(&mut io::stdout());
+    }
     let _ = disable_raw_mode();
     let _ = execute!(
         io::stdout(),
