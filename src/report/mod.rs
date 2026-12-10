@@ -11,10 +11,12 @@ use crate::model::{Finding, Outcome, Severity};
 
 mod json;
 mod markdown;
+mod nix_module;
 mod terminal;
 
 pub use json::render_json;
 pub use markdown::render_markdown;
+pub use nix_module::render_nix_module;
 pub use terminal::{render_terminal, sanitize};
 
 /// Characters that can spoof or corrupt terminal and Markdown output:

@@ -1120,7 +1120,7 @@ fn draw_footer_with_theme(
 
 /// Level 4 modal (§6.1 double border, §6.4 2×1 shadow, §6.5 dimmed scrim).
 fn draw_export_modal(frame: &mut Frame, modal: &ExportModal, theme: Theme, area: Rect) {
-    let popup = centered_rect(60, 10, area);
+    let popup = centered_rect(66, 10, area);
     render_scrim(frame, popup);
     frame.render_widget(Clear, popup);
     render_shadow(frame, popup, area);
@@ -1154,42 +1154,28 @@ fn draw_export_modal(frame: &mut Frame, modal: &ExportModal, theme: Theme, area:
         ])
         .split(pad);
 
-    let md_style = if modal.format == super::app::ExportFormat::Markdown {
-        Style::default()
-            .fg(theme.primary)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        theme.label_style()
-    };
-    let json_style = if modal.format == super::app::ExportFormat::Json {
-        Style::default()
-            .fg(theme.primary)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        theme.label_style()
-    };
-    let fmt_line = Line::from(vec![
-        Span::styled("format  ", theme.label_style()),
-        Span::styled(
-            if modal.format == super::app::ExportFormat::Markdown {
-                "[Markdown]"
-            } else {
-                " Markdown "
-            },
-            md_style,
-        ),
-        Span::raw("  "),
-        Span::styled(
-            if modal.format == super::app::ExportFormat::Json {
-                "[JSON]"
-            } else {
-                " JSON "
-            },
-            json_style,
-        ),
-        Span::styled("   Tab", theme.label_style()),
-    ]);
-    frame.render_widget(Paragraph::new(fmt_line), rows[0]);
+    let mut fmt_spans = vec![Span::styled("format  ", theme.label_style())];
+    for (idx, fmt) in super::app::ExportFormat::ALL.iter().enumerate() {
+        if idx > 0 {
+            fmt_spans.push(Span::raw(" "));
+        }
+        let active = modal.format == *fmt;
+        let style = if active {
+            Style::default()
+                .fg(theme.primary)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            theme.label_style()
+        };
+        let text = if active {
+            format!("[{}]", fmt.label())
+        } else {
+            format!(" {} ", fmt.label())
+        };
+        fmt_spans.push(Span::styled(text, style));
+    }
+    fmt_spans.push(Span::styled("  Tab", theme.label_style()));
+    frame.render_widget(Paragraph::new(Line::from(fmt_spans)), rows[0]);
 
     let file_prefix = "file    ▸ ";
     let pw = u16::try_from(file_prefix.chars().count()).unwrap_or(10);

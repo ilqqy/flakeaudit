@@ -15,7 +15,7 @@ use clap::{Parser, ValueEnum};
 use crate::config::{select_rules, AuditConfig, Profile};
 use crate::loader::{list_hosts, Loader};
 use crate::model::{Finding, Outcome, Severity};
-use crate::report::{render_json, render_markdown, render_terminal, Report};
+use crate::report::{render_json, render_markdown, render_nix_module, render_terminal, Report};
 use crate::rules::all_rules;
 use crate::runner::audit;
 use crate::tui::run_tui;
@@ -73,6 +73,7 @@ pub enum Format {
     Terminal,
     Json,
     Markdown,
+    Nix,
 }
 
 /// Parses `--fail-on`. The error text is shown by clap.
@@ -172,6 +173,7 @@ pub fn run(args: &Args) -> Result<u8> {
         Format::Terminal => render_terminal(&report),
         Format::Json => render_json(&report),
         Format::Markdown => render_markdown(&report),
+        Format::Nix => render_nix_module(&report),
     };
     // write_all + flush instead of print!: print! panics when the reader has
     // gone away (for example `flakeaudit ... | head -1`), and flush catches

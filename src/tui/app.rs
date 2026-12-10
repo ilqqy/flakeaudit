@@ -19,8 +19,8 @@ use crate::config::{select_rules, AuditConfig, Profile};
 use crate::loader::{list_hosts, LoadError, Loader};
 use crate::model::{Finding, Outcome, Severity};
 use crate::report::{
-    count, display_order, outcome_message, render_json, render_markdown, security_score, Counts,
-    Report, SecurityScore,
+    count, display_order, outcome_message, render_json, render_markdown, render_nix_module,
+    security_score, Counts, Report, SecurityScore,
 };
 use crate::rules::all_rules;
 use crate::runner::{audit_with_progress, AuditProgress};
@@ -109,13 +109,21 @@ impl Filter {
 pub enum ExportFormat {
     Markdown,
     Json,
+    Nix,
 }
 
 impl ExportFormat {
+    pub const ALL: [ExportFormat; 3] = [
+        ExportFormat::Markdown,
+        ExportFormat::Json,
+        ExportFormat::Nix,
+    ];
+
     pub fn extension(self) -> &'static str {
         match self {
             ExportFormat::Markdown => "md",
             ExportFormat::Json => "json",
+            ExportFormat::Nix => "nix",
         }
     }
 
@@ -123,13 +131,15 @@ impl ExportFormat {
         match self {
             ExportFormat::Markdown => "Markdown",
             ExportFormat::Json => "JSON",
+            ExportFormat::Nix => "Nix module",
         }
     }
 
     pub fn toggle(self) -> ExportFormat {
         match self {
             ExportFormat::Markdown => ExportFormat::Json,
-            ExportFormat::Json => ExportFormat::Markdown,
+            ExportFormat::Json => ExportFormat::Nix,
+            ExportFormat::Nix => ExportFormat::Markdown,
         }
     }
 }
@@ -1056,6 +1066,7 @@ impl App {
                 let content = match format {
                     ExportFormat::Markdown => render_markdown(&report),
                     ExportFormat::Json => render_json(&report),
+                    ExportFormat::Nix => render_nix_module(&report),
                 };
                 match fs::write(&path, content) {
                     Ok(()) => {
@@ -1535,6 +1546,8 @@ mod tests {
         assert_eq!(modal.path, "flakeaudit-web01.md");
         modal.toggle_format("web01");
         assert_eq!(modal.path, "flakeaudit-web01.json");
+        modal.toggle_format("web01");
+        assert_eq!(modal.path, "flakeaudit-web01.nix");
         modal.toggle_format("web01");
         assert_eq!(modal.path, "flakeaudit-web01.md");
     }
