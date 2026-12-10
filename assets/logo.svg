@@ -1,11 +1,33 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
   <rect width="256" height="256" fill="#12151C" />
-  
-  <path d="M114 48 L72 72 L72 152 L114 176 L114 162 L84 145 L84 79 L114 62 Z" fill="#7EBAE4" />
-  
-  <rect x="122" y="38" width="12" height="148" fill="#E5E9F0" />
-  
-  <path d="M142 48 L184 72 L184 152 L142 176 L142 162 L172 145 L172 79 L142 62 Z" fill="#E5E9F0" />
-  
+
+  <path
+    d="M110 56 L81.2 72.56 Q70 79 70 93.52 L70 130.48 Q70 145 81.2 151.44 L110 168"
+    fill="none"
+    stroke="#7EBAE4"
+    stroke-width="12.4"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <line
+    x1="128"
+    y1="48"
+    x2="128"
+    y2="176"
+    stroke="#E5E9F0"
+    stroke-width="12.4"
+    stroke-linecap="round"
+  />
+
+  <path
+    d="M146 56 L174.8 72.56 Q186 79 186 93.52 L186 130.48 Q186 145 174.8 151.44 L146 168"
+    fill="none"
+    stroke="#E5E9F0"
+    stroke-width="12.4"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
   <text x="128" y="222" text-anchor="middle" fill="#E5E9F0" font-family="JetBrains Mono, Fira Code, ui-monospace, monospace" font-size="28" font-weight="500" letter-spacing="1">flakeaudit</text>
 </svg>

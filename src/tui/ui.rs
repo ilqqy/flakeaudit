@@ -141,7 +141,7 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
     let (body, footer) = draw_shell(frame, theme, area, brand_title(theme, None), None);
 
     let compact_logo = body.height < 26;
-    let mark_rows: u16 = if compact_logo { 6 } else { 9 };
+    let mark_rows: u16 = if compact_logo { 6 } else { 8 };
     let logo_h = mark_rows + 2; // mark + blank line + wordmark
 
     let col_w = body.width.saturating_sub(4).min(64);

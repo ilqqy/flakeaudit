@@ -128,43 +128,24 @@ impl Theme {
     }
 }
 
-// Exact SVG coordinates from assets/logo.svg (viewBox 0 0 256 256):
-const LEFT_WING: &[(f64, f64)] = &[
-    (114.0, 48.0),
-    (72.0, 72.0),
-    (72.0, 152.0),
-    (114.0, 176.0),
-    (114.0, 162.0),
-    (84.0, 145.0),
-    (84.0, 79.0),
-    (114.0, 62.0),
-];
+// Rounded hexagon mark coordinates (viewBox 0 0 256 256, centered at 128, 112).
+// Tight bounding box: x in [60, 196] (width 136), y in [40, 184] (height 144),
+// ratio 0.944 for a balanced, softly rounded silhouette.
+const MARK_X0: f64 = 60.0;
+const MARK_X1: f64 = 196.0;
+const MARK_Y0: f64 = 40.0;
+const MARK_Y1: f64 = 184.0;
 
-const RIGHT_WING: &[(f64, f64)] = &[
-    (142.0, 48.0),
-    (184.0, 72.0),
-    (184.0, 152.0),
-    (142.0, 176.0),
-    (142.0, 162.0),
-    (172.0, 145.0),
-    (172.0, 79.0),
-    (142.0, 62.0),
-];
+type Point = (f64, f64);
+type Segment = (Point, Point);
 
-const BAR_X0: f64 = 122.0;
-const BAR_X1: f64 = 134.0;
-const BAR_Y0: f64 = 38.0;
-const BAR_Y1: f64 = 186.0;
-
-const MARK_X0: f64 = 72.0;
-const MARK_X1: f64 = 184.0;
-const MARK_Y0: f64 = 38.0;
-const MARK_Y1: f64 = 186.0;
+const STROKE_RADIUS: f64 = 6.2;
+const BAR_SEGMENT: Segment = ((128.0, 48.0), (128.0, 176.0));
 
 /// Pixel dimensions of the high-DPI RGBA logo uploaded to Kitty-compatible
-/// terminals (exact 2× scale of the SVG mark bounding box 112×148).
-pub const RGBA_WIDTH: u32 = 224;
-pub const RGBA_HEIGHT: u32 = 296;
+/// terminals (exact 2× scale of the 136×144 mark bounding box).
+pub const RGBA_WIDTH: u32 = 272;
+pub const RGBA_HEIGHT: u32 = 288;
 
 /// Image and placement IDs reserved for the flakeaudit logo in the Kitty
 /// Graphics Protocol.
@@ -219,54 +200,48 @@ pub fn kitty_logo_geometry(rows: u16, cell_w_px: f64, cell_h_px: f64) -> (u16, u
     (cols, x_off)
 }
 
-/// Renders the exact SVG mark into a smooth, 16× anti-aliased RGBA buffer
-/// (`RGBA_WIDTH × RGBA_HEIGHT`) with a fully transparent background.
+/// Renders the rounded mark into a smooth, analytically anti-aliased RGBA
+/// buffer (`width × height`) with a fully transparent background.
 pub fn rasterize_rgba(width: u32, height: u32) -> Vec<u8> {
     let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
     let w_f = f64::from(width);
     let h_f = f64::from(height);
     let span_x = MARK_X1 - MARK_X0;
     let span_y = MARK_Y1 - MARK_Y0;
+    let aa = (span_x / w_f).max(span_y / h_f) * 1.1;
+
+    let left_segs = wing_segments(-1.0);
+    let right_segs = wing_segments(1.0);
 
     // Exact SVG colors (#7EBAE4 and #E5E9F0).
-    const ACCENT_RGB: (u32, u32, u32) = (0x7E, 0xBA, 0xE4);
-    const WHITE_RGB: (u32, u32, u32) = (0xE5, 0xE9, 0xF0);
-    const SUB: u32 = 4;
-    const SAMPLES: u32 = SUB * SUB;
+    const ACCENT_RGB: (f64, f64, f64) = (0x7E as f64, 0xBA as f64, 0xE4 as f64);
+    const WHITE_RGB: (f64, f64, f64) = (0xE5 as f64, 0xE9 as f64, 0xF0 as f64);
 
     for py in 0..height {
+        let y = MARK_Y0 + (f64::from(py) + 0.5) / h_f * span_y;
         for px in 0..width {
-            let mut accent_hits = 0u32;
-            let mut white_hits = 0u32;
+            let x = MARK_X0 + (f64::from(px) + 0.5) / w_f * span_x;
+            let d_bar = sd_segment(x, y, BAR_SEGMENT.0, BAR_SEGMENT.1) - STROKE_RADIUS;
+            let d_left = sd_polyline(x, y, &left_segs) - STROKE_RADIUS;
+            let d_right = sd_polyline(x, y, &right_segs) - STROKE_RADIUS;
 
-            for sy in 0..SUB {
-                let v = (f64::from(py) + (f64::from(sy) + 0.5) / f64::from(SUB)) / h_f;
-                let y = MARK_Y0 + v * span_y;
-                for sx in 0..SUB {
-                    let u = (f64::from(px) + (f64::from(sx) + 0.5) / f64::from(SUB)) / w_f;
-                    let x = MARK_X0 + u * span_x;
-                    match sample_svg_point(x, y) {
-                        Some(true) => accent_hits += 1,
-                        Some(false) => white_hits += 1,
-                        None => {}
-                    }
-                }
-            }
-
-            let hits = accent_hits + white_hits;
-            if hits == 0 {
+            let a_left = (0.5 - d_left / aa).clamp(0.0, 1.0);
+            let a_white = (0.5 - d_bar.min(d_right) / aa).clamp(0.0, 1.0);
+            let alpha = a_left.max(a_white);
+            if alpha <= 0.0 {
                 continue;
             }
-            let r = (accent_hits * ACCENT_RGB.0 + white_hits * WHITE_RGB.0 + hits / 2) / hits;
-            let g = (accent_hits * ACCENT_RGB.1 + white_hits * WHITE_RGB.1 + hits / 2) / hits;
-            let b = (accent_hits * ACCENT_RGB.2 + white_hits * WHITE_RGB.2 + hits / 2) / hits;
-            let a = (hits * 255 + SAMPLES / 2) / SAMPLES;
+            let total = a_left + a_white;
+            let r = ((a_left * ACCENT_RGB.0 + a_white * WHITE_RGB.0) / total).round() as u8;
+            let g = ((a_left * ACCENT_RGB.1 + a_white * WHITE_RGB.1) / total).round() as u8;
+            let b = ((a_left * ACCENT_RGB.2 + a_white * WHITE_RGB.2) / total).round() as u8;
+            let a = (alpha * 255.0).round() as u8;
 
             let idx = ((py as usize) * (width as usize) + (px as usize)) * 4;
-            pixels[idx] = r as u8;
-            pixels[idx + 1] = g as u8;
-            pixels[idx + 2] = b as u8;
-            pixels[idx + 3] = a as u8;
+            pixels[idx] = r;
+            pixels[idx + 1] = g;
+            pixels[idx + 2] = b;
+            pixels[idx + 3] = a;
         }
     }
 
@@ -378,7 +353,7 @@ pub fn wordmark_line(theme: Theme) -> Line<'static> {
 
 /// Returns the hero logo (mark + `flakeaudit` wordmark) on the native terminal canvas.
 pub fn hero_logo_lines(compact: bool, theme: Theme) -> Vec<Line<'static>> {
-    let (cols, rows) = if compact { (13, 6) } else { (19, 9) };
+    let (cols, rows) = if compact { (13, 6) } else { (17, 8) };
     let mut lines = rasterize_mark(cols, rows, theme);
     lines.push(Line::from(""));
     lines.push(wordmark_line(theme));
@@ -390,13 +365,15 @@ pub fn hero_logo_lines(compact: bool, theme: Theme) -> Vec<Line<'static>> {
 pub fn rasterize_mark(cols: usize, rows: usize, theme: Theme) -> Vec<Line<'static>> {
     let px_w = cols as f64;
     let px_h = (rows * 2) as f64;
+    let left_segs = wing_segments(-1.0);
+    let right_segs = wing_segments(1.0);
     let mut lines = Vec::with_capacity(rows);
 
     for row in 0..rows {
         let mut spans = Vec::with_capacity(cols);
         for col in 0..cols {
-            let top = sample_pixel(col, row * 2, px_w, px_h, theme);
-            let bot = sample_pixel(col, row * 2 + 1, px_w, px_h, theme);
+            let top = sample_pixel(col, row * 2, px_w, px_h, theme, &left_segs, &right_segs);
+            let bot = sample_pixel(col, row * 2 + 1, px_w, px_h, theme, &left_segs, &right_segs);
 
             let span = match (top, bot) {
                 (None, None) => Span::raw(" "),
@@ -413,7 +390,15 @@ pub fn rasterize_mark(cols: usize, rows: usize, theme: Theme) -> Vec<Line<'stati
     lines
 }
 
-fn sample_pixel(px: usize, py: usize, px_w: f64, px_h: f64, theme: Theme) -> Option<Color> {
+fn sample_pixel(
+    px: usize,
+    py: usize,
+    px_w: f64,
+    px_h: f64,
+    theme: Theme,
+    left_segs: &[Segment],
+    right_segs: &[Segment],
+) -> Option<Color> {
     let mut accent_hits = 0u8;
     let mut white_hits = 0u8;
 
@@ -423,10 +408,12 @@ fn sample_pixel(px: usize, py: usize, px_w: f64, px_h: f64, theme: Theme) -> Opt
             let v = (py as f64 + sy) / px_h;
             let x = MARK_X0 + u * (MARK_X1 - MARK_X0);
             let y = MARK_Y0 + v * (MARK_Y1 - MARK_Y0);
-            match sample_svg_point(x, y) {
-                Some(true) => accent_hits += 1,
-                Some(false) => white_hits += 1,
-                None => {}
+            if sd_segment(x, y, BAR_SEGMENT.0, BAR_SEGMENT.1) <= STROKE_RADIUS
+                || sd_polyline(x, y, right_segs) <= STROKE_RADIUS
+            {
+                white_hits += 1;
+            } else if sd_polyline(x, y, left_segs) <= STROKE_RADIUS {
+                accent_hits += 1;
             }
         }
     }
@@ -440,38 +427,69 @@ fn sample_pixel(px: usize, py: usize, px_w: f64, px_h: f64, theme: Theme) -> Opt
     }
 }
 
-/// Returns `Some(true)` for left wing (`#7EBAE4`), `Some(false)` for bar/right wing (`#E5E9F0`).
-fn sample_svg_point(x: f64, y: f64) -> Option<bool> {
-    if (BAR_X0..=BAR_X1).contains(&x) && (BAR_Y0..=BAR_Y1).contains(&y) {
-        return Some(false);
-    }
-    if point_in_polygon(x, y, LEFT_WING) {
-        return Some(true);
-    }
-    if point_in_polygon(x, y, RIGHT_WING) {
-        return Some(false);
-    }
-    None
+/// Builds the smooth rounded-corner polyline for either wing (`sign = -1.0`
+/// for left, `sign = 1.0` for right).
+fn wing_segments(sign: f64) -> Vec<Segment> {
+    let cx = 128.0;
+    let p0 = (cx + sign * 18.0, 56.0);
+    let p1 = (cx + sign * 58.0, 79.0);
+    let p2 = (cx + sign * 58.0, 145.0);
+    let p3 = (cx + sign * 18.0, 168.0);
+
+    let q1a = lerp_point(p1, p0, 0.28);
+    let q1b = lerp_point(p1, p2, 0.22);
+    let q2a = lerp_point(p2, p1, 0.22);
+    let q2b = lerp_point(p2, p3, 0.28);
+
+    let mut pts = Vec::with_capacity(24);
+    pts.push(p0);
+    push_quad_bezier(&mut pts, q1a, p1, q1b, 10);
+    push_quad_bezier(&mut pts, q2a, p2, q2b, 10);
+    pts.push(p3);
+
+    pts.windows(2).map(|w| (w[0], w[1])).collect()
 }
 
-fn point_in_polygon(x: f64, y: f64, polygon: &[(f64, f64)]) -> bool {
-    let mut inside = false;
-    let mut prev = match polygon.last() {
-        Some(&point) => point,
-        None => return false,
-    };
-    for &(cx, cy) in polygon {
-        let (px, py) = prev;
-        let crosses_y = (cy > y) != (py > y);
-        if crosses_y {
-            let intersect_x = (px - cx) * (y - cy) / (py - cy) + cx;
-            if x < intersect_x {
-                inside = !inside;
-            }
-        }
-        prev = (cx, cy);
+fn lerp_point(a: (f64, f64), b: (f64, f64), t: f64) -> (f64, f64) {
+    (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+}
+
+fn push_quad_bezier(
+    out: &mut Vec<(f64, f64)>,
+    p0: (f64, f64),
+    p1: (f64, f64),
+    p2: (f64, f64),
+    steps: usize,
+) {
+    for i in 0..=steps {
+        let t = i as f64 / steps as f64;
+        let u = 1.0 - t;
+        let x = u * u * p0.0 + 2.0 * u * t * p1.0 + t * t * p2.0;
+        let y = u * u * p0.1 + 2.0 * u * t * p1.1 + t * t * p2.1;
+        out.push((x, y));
     }
-    inside
+}
+
+fn sd_segment(px: f64, py: f64, a: (f64, f64), b: (f64, f64)) -> f64 {
+    let pax = px - a.0;
+    let pay = py - a.1;
+    let bax = b.0 - a.0;
+    let bay = b.1 - a.1;
+    let denom = bax * bax + bay * bay;
+    let h = if denom > 0.0 {
+        ((pax * bax + pay * bay) / denom).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (pax - bax * h).hypot(pay - bay * h)
+}
+
+fn sd_polyline(px: f64, py: f64, segs: &[Segment]) -> f64 {
+    let mut best = f64::INFINITY;
+    for &(a, b) in segs {
+        best = best.min(sd_segment(px, py, a, b));
+    }
+    best
 }
 
 #[cfg(test)]
@@ -540,15 +558,15 @@ mod tests {
 
     #[test]
     fn rgba_logo_has_transparent_corners_and_both_brand_colors() {
-        let rgba = rasterize_rgba(56, 74);
-        assert_eq!(rgba.len(), 56 * 74 * 4);
+        let rgba = rasterize_rgba(68, 72);
+        assert_eq!(rgba.len(), 68 * 72 * 4);
         // Top-left corner is outside the hexagon -> fully transparent.
         assert_eq!(&rgba[0..4], &[0, 0, 0, 0]);
         // Center pixel is on the vertical bar -> opaque off-white #E5E9F0.
-        let center = (37 * 56 + 28) * 4;
+        let center = (36 * 68 + 34) * 4;
         assert_eq!(&rgba[center..center + 4], &[0xE5, 0xE9, 0xF0, 255]);
         // Left vertical edge of left wing -> opaque blue #7EBAE4.
-        let left_wing = (37 * 56 + 3) * 4;
+        let left_wing = (36 * 68 + 5) * 4;
         assert_eq!(&rgba[left_wing..left_wing + 4], &[0x7E, 0xBA, 0xE4, 255]);
     }
 
