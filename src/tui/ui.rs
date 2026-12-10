@@ -100,18 +100,6 @@ fn draw_hero_logo(
     max_rows: u16,
     animate: bool,
 ) {
-    draw_hero_logo_offset(frame, app, area, max_cols, max_rows, 0, animate);
-}
-
-fn draw_hero_logo_offset(
-    frame: &mut Frame,
-    app: &mut App,
-    area: Rect,
-    max_cols: u16,
-    max_rows: u16,
-    extra_y_offset_px: u16,
-    animate: bool,
-) {
     let theme = app.theme;
     let thrust = if animate {
         app.intro_rapier_progress()
@@ -125,7 +113,6 @@ fn draw_hero_logo_offset(
             app.cell_size_px.0,
             app.cell_size_px.1,
         );
-        let y_off = y_offset_px.saturating_add(extra_y_offset_px);
         let mark_x = area.x + area.width.saturating_sub(used_cols) / 2;
         if animate && thrust < 0.999 {
             let src_w = (f64::from(LOGO_WIDTH_PX) * thrust).round() as u32;
@@ -134,7 +121,7 @@ fn draw_hero_logo_offset(
                 y: area.y,
                 rows: used_rows,
                 x_offset_px,
-                y_offset_px: y_off,
+                y_offset_px,
                 src_w: src_w.min(LOGO_WIDTH_PX),
             });
         } else {
@@ -143,7 +130,7 @@ fn draw_hero_logo_offset(
                 y: area.y,
                 rows: used_rows,
                 x_offset_px,
-                y_offset_px: y_off,
+                y_offset_px,
             });
         }
     } else {
@@ -180,7 +167,6 @@ fn brand_title(theme: Theme, suffix: Option<String>) -> Line<'static> {
 
 fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
     let theme = app.theme;
-    let glide = app.intro_glide_progress();
     let shell_alpha = app.intro_shell_alpha();
     let controls_alpha = app.intro_controls_alpha();
 
@@ -263,53 +249,18 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
         ])
         .split(col);
 
-    // Compute smooth pixel-exact glide from fullscreen center up to the resting
-    // Setup slot (`glide == 0.0` during the fullscreen splash, `1.0` at rest).
-    let cell_h = app.cell_size_px.1.max(1.0);
-    let splash_top_row = area.y + area.height.saturating_sub(ascii_h + logo_h) / 2;
-    let splash_logo_y_px = f64::from(splash_top_row.saturating_add(ascii_h)) * cell_h;
-    let rest_logo_y_px = f64::from(rows[1].y) * cell_h;
-    let cur_logo_y_px = splash_logo_y_px + (rest_logo_y_px - splash_logo_y_px) * glide;
-
-    let (logo_row, logo_y_off, ascii_row) = if glide >= 0.999 {
-        (rows[1].y, 0u16, rows[0].y)
-    } else if app.kitty_graphics {
-        let row = (cur_logo_y_px / cell_h).floor().max(0.0) as u16;
-        let max_off = (cell_h - 1.0).max(0.0);
-        let y_off = (cur_logo_y_px - f64::from(row) * cell_h)
-            .clamp(0.0, max_off)
-            .round() as u16;
-        (row, y_off, row.saturating_sub(ascii_h))
-    } else {
-        let row = (cur_logo_y_px / cell_h).round().max(0.0) as u16;
-        (row, 0u16, row.saturating_sub(ascii_h))
-    };
-
-    // 1. Blue-white `flakeaudit` ASCII art emerging behind the rapier thrust
-    if show_ascii && ascii_row.saturating_add(ascii_h) <= area.y.saturating_add(area.height) {
+    // 1. Blue-white `flakeaudit` ASCII art emerging smoothly above the rapier
+    if show_ascii {
         let ascii_lines = ascii_wordmark_lines(theme, app.intro_ascii_progress());
         frame.render_widget(
             Paragraph::new(ascii_lines).alignment(Alignment::Center),
-            Rect::new(col.x, ascii_row, col.width, ascii_h),
+            rows[0],
         );
     }
 
-    // 2. Hero rapier + hexagon logo (fullscreen thrust, then smooth 1px glide into UI)
-    let logo_rect = Rect::new(
-        col.x,
-        logo_row,
-        col.width,
-        logo_h.min(area.y.saturating_add(area.height).saturating_sub(logo_row)),
-    );
-    draw_hero_logo_offset(
-        frame,
-        app,
-        logo_rect,
-        banner_max_cols,
-        max_logo_rows,
-        logo_y_off,
-        true,
-    );
+    // 2. Hero rapier + hexagon logo anchored right at its top resting slot
+    //    (zero vertical movement so the UI fades in smoothly beneath it).
+    draw_hero_logo(frame, app, rows[1], banner_max_cols, max_logo_rows, true);
 
     // 3..6. Setup controls smoothly fade in beneath the settling logo
     if controls_alpha > 0.001 {
