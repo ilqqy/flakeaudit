@@ -7,10 +7,10 @@ use std::io::{self, Write};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
-/// Embedded transparent PNG logo (`assets/logo.png`, 960×207).
+/// Embedded transparent PNG logo (`assets/logo.png`, 960×165).
 const LOGO_PNG: &[u8] = include_bytes!("../../assets/logo.png");
 pub const LOGO_WIDTH_PX: u32 = 960;
-pub const LOGO_HEIGHT_PX: u32 = 207;
+pub const LOGO_HEIGHT_PX: u32 = 165;
 
 /// Image and placement IDs reserved for the flakeaudit logo in the Kitty
 /// Graphics Protocol.
@@ -369,20 +369,20 @@ mod tests {
 
     #[test]
     fn kitty_banner_geometry_respects_bounds_and_aspect_ratio() {
-        // Width-limited: 60 cols x 9px = 540px wide -> ~116px tall -> 7 rows at 17px/row.
+        // Width-limited: 60 cols x 9px = 540px wide -> ~93px tall -> 6 rows at 17px/row.
         let (cols, rows, x_off, c_param, r_param) = kitty_banner_geometry(60, 10, 9.0, 17.0);
         assert_eq!(cols, 60);
-        assert_eq!(rows, 7);
+        assert_eq!(rows, 6);
         assert_eq!(x_off, 0);
         assert_eq!(c_param, Some(60));
         assert_eq!(r_param, None);
 
-        // Height-limited: 120 cols x 4 rows -> 4 * 17 = 68px tall -> ~315px wide -> 36 cols.
-        let (cols, rows, _, c_param, r_param) = kitty_banner_geometry(120, 4, 9.0, 17.0);
-        assert_eq!(rows, 4);
-        assert!(cols <= 40);
+        // Height-limited: 120 cols x 3 rows -> 3 * 17 = 51px tall -> ~297px wide -> 33 cols.
+        let (cols, rows, _, c_param, r_param) = kitty_banner_geometry(120, 3, 9.0, 17.0);
+        assert_eq!(rows, 3);
+        assert!(cols <= 35);
         assert_eq!(c_param, None);
-        assert_eq!(r_param, Some(4));
+        assert_eq!(r_param, Some(3));
     }
 
     #[test]

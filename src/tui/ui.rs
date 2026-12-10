@@ -141,7 +141,7 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
     let (body, footer) = draw_shell(frame, theme, area, brand_title(theme, None), None);
 
     let col_w = body.width.saturating_sub(4).min(64);
-    let banner_max_cols = col_w.saturating_sub(8).clamp(28, 52);
+    let banner_max_cols = col_w;
     let max_logo_rows: u16 = if body.height < 24 { 4 } else { 6 };
     let logo_h = if app.kitty_graphics {
         let (_, used_rows, _, _, _) = kitty_banner_geometry(
@@ -217,7 +217,7 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
     ]);
     let input_right_title = Line::from(vec![
         Span::raw(" "),
-        Span::styled("read-only · 16 checks", Style::default().fg(theme.muted)),
+        Span::styled("read-only", Style::default().fg(theme.muted)),
         Span::styled(" ─", input_border_style),
     ]);
     let input_block = Block::default()
