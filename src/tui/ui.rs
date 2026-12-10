@@ -100,6 +100,18 @@ fn draw_hero_logo(
     max_rows: u16,
     animate: bool,
 ) {
+    draw_hero_logo_offset(frame, app, area, max_cols, max_rows, 0, animate);
+}
+
+fn draw_hero_logo_offset(
+    frame: &mut Frame,
+    app: &mut App,
+    area: Rect,
+    max_cols: u16,
+    max_rows: u16,
+    extra_y_offset_px: u16,
+    animate: bool,
+) {
     let theme = app.theme;
     let thrust = if animate {
         app.intro_rapier_progress()
@@ -113,6 +125,7 @@ fn draw_hero_logo(
             app.cell_size_px.0,
             app.cell_size_px.1,
         );
+        let y_off = y_offset_px.saturating_add(extra_y_offset_px);
         let mark_x = area.x + area.width.saturating_sub(used_cols) / 2;
         if animate && thrust < 0.999 {
             let src_w = (f64::from(LOGO_WIDTH_PX) * thrust).round() as u32;
@@ -121,7 +134,7 @@ fn draw_hero_logo(
                 y: area.y,
                 rows: used_rows,
                 x_offset_px,
-                y_offset_px,
+                y_offset_px: y_off,
                 src_w: src_w.min(LOGO_WIDTH_PX),
             });
         } else {
@@ -130,7 +143,7 @@ fn draw_hero_logo(
                 y: area.y,
                 rows: used_rows,
                 x_offset_px,
-                y_offset_px,
+                y_offset_px: y_off,
             });
         }
     } else {
@@ -167,7 +180,35 @@ fn brand_title(theme: Theme, suffix: Option<String>) -> Line<'static> {
 
 fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
     let theme = app.theme;
-    let (body, footer) = draw_shell(frame, theme, area, brand_title(theme, None), None);
+    let glide = app.intro_glide_progress();
+    let shell_alpha = app.intro_shell_alpha();
+    let controls_alpha = app.intro_controls_alpha();
+
+    let (body, footer) = if shell_alpha > 0.001 {
+        let shell_theme = theme.faded(shell_alpha);
+        draw_shell(
+            frame,
+            shell_theme,
+            area,
+            brand_title(shell_theme, None),
+            None,
+        )
+    } else {
+        let inner = Rect::new(
+            area.x.saturating_add(1),
+            area.y.saturating_add(1),
+            area.width.saturating_sub(2),
+            area.height.saturating_sub(2),
+        );
+        if inner.height < 3 {
+            (inner, Rect::default())
+        } else {
+            (
+                Rect::new(inner.x, inner.y, inner.width, inner.height - 2),
+                Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1),
+            )
+        }
+    };
 
     let col_w = body.width.saturating_sub(4).min(64);
     let banner_max_cols = col_w;
@@ -222,244 +263,298 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
         ])
         .split(col);
 
+    // Compute smooth pixel-exact glide from fullscreen center up to the resting
+    // Setup slot (`glide == 0.0` during the fullscreen splash, `1.0` at rest).
+    let cell_h = app.cell_size_px.1.max(1.0);
+    let splash_top_row = area.y + area.height.saturating_sub(ascii_h + logo_h) / 2;
+    let splash_logo_y_px = f64::from(splash_top_row.saturating_add(ascii_h)) * cell_h;
+    let rest_logo_y_px = f64::from(rows[1].y) * cell_h;
+    let cur_logo_y_px = splash_logo_y_px + (rest_logo_y_px - splash_logo_y_px) * glide;
+
+    let (logo_row, logo_y_off, ascii_row) = if glide >= 0.999 {
+        (rows[1].y, 0u16, rows[0].y)
+    } else if app.kitty_graphics {
+        let row = (cur_logo_y_px / cell_h).floor().max(0.0) as u16;
+        let max_off = (cell_h - 1.0).max(0.0);
+        let y_off = (cur_logo_y_px - f64::from(row) * cell_h)
+            .clamp(0.0, max_off)
+            .round() as u16;
+        (row, y_off, row.saturating_sub(ascii_h))
+    } else {
+        let row = (cur_logo_y_px / cell_h).round().max(0.0) as u16;
+        (row, 0u16, row.saturating_sub(ascii_h))
+    };
+
     // 1. Blue-white `flakeaudit` ASCII art emerging behind the rapier thrust
-    if show_ascii {
+    if show_ascii && ascii_row.saturating_add(ascii_h) <= area.y.saturating_add(area.height) {
         let ascii_lines = ascii_wordmark_lines(theme, app.intro_ascii_progress());
         frame.render_widget(
             Paragraph::new(ascii_lines).alignment(Alignment::Center),
-            rows[0],
+            Rect::new(col.x, ascii_row, col.width, ascii_h),
         );
     }
 
-    // 2. Hero rapier + hexagon logo (animated thrust on startup, static at rest)
-    draw_hero_logo(frame, app, rows[1], banner_max_cols, max_logo_rows, true);
+    // 2. Hero rapier + hexagon logo (fullscreen thrust, then smooth 1px glide into UI)
+    let logo_rect = Rect::new(
+        col.x,
+        logo_row,
+        col.width,
+        logo_h.min(area.y.saturating_add(area.height).saturating_sub(logo_row)),
+    );
+    draw_hero_logo_offset(
+        frame,
+        app,
+        logo_rect,
+        banner_max_cols,
+        max_logo_rows,
+        logo_y_off,
+        true,
+    );
 
-    // 3. Level 1 single-line flake input panel (anchors cleanly over transparent terminals)
-    let input_focused =
-        app.setup_focus == SetupFocus::FlakeInput && !app.show_help && app.export_modal.is_none();
-    let input_border_style = if input_focused {
-        Style::default().fg(theme.primary)
-    } else {
-        theme.border_style()
-    };
-    let input_title = Line::from(vec![
-        Span::styled("─ ", input_border_style),
-        Span::styled(
-            "flake",
-            if input_focused {
-                Style::default()
-                    .fg(theme.primary)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                theme.label_style()
-            },
-        ),
-        Span::raw(" "),
-    ]);
-    let input_right_title = Line::from(vec![
-        Span::raw(" "),
-        Span::styled("read-only", Style::default().fg(theme.muted)),
-        Span::styled(" ─", input_border_style),
-    ]);
-    let input_block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Plain)
-        .border_style(input_border_style)
-        .title_top(input_title)
-        .title_top(input_right_title.alignment(Alignment::Right));
-    let inner = input_block.inner(rows[3]);
-    frame.render_widget(input_block, rows[3]);
+    // 3..6. Setup controls smoothly fade in beneath the settling logo
+    if controls_alpha > 0.001 {
+        let ctrl_theme = theme.faded(controls_alpha);
 
-    let prompt_w: u16 = 3; // " ▸ "
-    let field_w = inner.width.saturating_sub(prompt_w.saturating_add(1));
-    let field_rect = Rect::new(inner.x.saturating_add(prompt_w), inner.y, field_w, 1);
-
-    if inner.height > 0 && inner.width >= prompt_w {
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                if input_focused { " ▸ " } else { "   " },
-                Style::default().fg(theme.primary),
-            )),
-            Rect::new(inner.x, inner.y, prompt_w, 1),
-        );
-
-        let display_input = if app.flake_input.is_empty() {
-            Line::from(Span::styled(
-                "drop folder/flake.nix or type path / github:owner/repo",
-                Style::default().fg(theme.muted),
-            ))
+        // 3. Level 1 single-line flake input panel (anchors cleanly over transparent terminals)
+        let input_focused = app.setup_focus == SetupFocus::FlakeInput
+            && !app.show_help
+            && app.export_modal.is_none();
+        let input_border_style = if input_focused {
+            Style::default().fg(ctrl_theme.primary)
         } else {
-            Line::from(Span::styled(
-                sanitize(&app.flake_input),
-                Style::default().fg(theme.text),
-            ))
+            ctrl_theme.border_style()
         };
-
-        let field_w_usize = usize::from(field_w.max(1));
-        let scroll_x = app
-            .flake_cursor
-            .saturating_sub(field_w_usize.saturating_sub(1));
-        let scroll_x_u16 = u16::try_from(scroll_x).unwrap_or(0);
-        frame.render_widget(
-            Paragraph::new(display_input).scroll((0, scroll_x_u16)),
-            field_rect,
-        );
-
-        if input_focused && field_w > 0 {
-            let offset = u16::try_from(app.flake_cursor.saturating_sub(scroll_x)).unwrap_or(0);
-            let cx = field_rect
-                .x
-                .saturating_add(offset.min(field_w.saturating_sub(1)));
-            frame.set_cursor_position((cx, field_rect.y));
-        }
-    }
-    app.areas.flake_input = rows[3];
-
-    // 4. Detected local flakes (only shown when local flakes actually exist)
-    if has_presets && rows[4].height > 0 {
-        let mut x = rows[4].x.saturating_add(1);
-        let y = rows[4].y;
-        let max_x = rows[4].x.saturating_add(rows[4].width);
-
-        let label = "local  ";
-        let lw = u16::try_from(label.len()).unwrap_or(7);
-        frame.render_widget(
-            Paragraph::new(Span::styled(label, theme.label_style())),
-            Rect::new(x, y, lw.min(rows[4].width), 1),
-        );
-        x = x.saturating_add(lw);
-
-        for (i, preset) in app.presets.iter().enumerate() {
-            let chip = format!("[{}] {}", i + 1, sanitize(preset));
-            let cw = u16::try_from(chip.chars().count()).unwrap_or(0);
-            if x.saturating_add(cw) > max_x {
-                break;
-            }
-            let chip_rect = Rect::new(x, y, cw, 1);
-            let is_current = app.flake_input == *preset;
-            let style = if is_current {
-                Style::default()
-                    .fg(theme.primary)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme.muted)
-            };
-            frame.render_widget(Paragraph::new(Span::styled(chip, style)), chip_rect);
-            app.areas.preset_chips.push((chip_rect, preset.clone()));
-            x = x.saturating_add(cw).saturating_add(3);
-        }
-    }
-
-    // 5. Inline error message (§5.3: symbol + text + red)
-    if let Some(error) = &app.setup_error {
-        let err = Paragraph::new(Line::from(vec![
-            Span::styled("✗ ", Style::default().fg(theme.error)),
-            Span::styled(sanitize(error), Style::default().fg(theme.error)),
-        ]))
-        .wrap(Wrap { trim: true });
-        frame.render_widget(err, rows[5]);
-    }
-
-    // 6. Hosts list (clean borderless section with reverse-video selection §7.2)
-    if has_hosts && rows[6].height >= 2 {
-        if app.loading_hosts {
-            let spinner = spinner_frame(app.tick);
-            frame.render_widget(
-                Paragraph::new(Line::from(vec![
-                    Span::styled(format!("{spinner} "), Style::default().fg(theme.primary)),
-                    Span::styled(
-                        format!(
-                            "loading nixosConfigurations from {}...",
-                            sanitize(&app.flake_input)
-                        ),
-                        theme.label_style(),
-                    ),
-                ])),
-                Rect::new(rows[6].x, rows[6].y.saturating_add(1), rows[6].width, 1),
-            );
-        } else {
-            let list_focused = app.setup_focus == SetupFocus::HostList;
-            let flake_label = app
-                .loaded_flake
-                .as_deref()
-                .map(sanitize)
-                .unwrap_or_default();
-
-            let header_y = rows[6].y.saturating_add(1);
-            let header = Line::from(vec![
-                Span::styled(
-                    format!("hosts ({})", app.hosts.len()),
-                    if list_focused {
-                        Style::default()
-                            .fg(theme.primary)
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        theme.title_style()
-                    },
-                ),
-                Span::styled(format!("  {flake_label}"), theme.label_style()),
-            ]);
-            frame.render_widget(
-                Paragraph::new(header),
-                Rect::new(rows[6].x, header_y, rows[6].width, 1),
-            );
-
-            let list_y = header_y.saturating_add(1);
-            let list_h = rows[6]
-                .y
-                .saturating_add(rows[6].height)
-                .saturating_sub(list_y);
-            if list_h > 0 {
-                let list_rect = Rect::new(rows[6].x, list_y, rows[6].width, list_h);
-                let items: Vec<ListItem> = app
-                    .hosts
-                    .iter()
-                    .map(|h| ListItem::new(Line::from(format!("  {}", sanitize(h)))))
-                    .collect();
-
-                let hl_style = if list_focused {
+        let input_title = Line::from(vec![
+            Span::styled("─ ", input_border_style),
+            Span::styled(
+                "flake",
+                if input_focused {
                     Style::default()
-                        .fg(theme.primary)
-                        .add_modifier(Modifier::REVERSED)
+                        .fg(ctrl_theme.primary)
+                        .add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(theme.text).add_modifier(Modifier::BOLD)
-                };
-
-                let list = List::new(items)
-                    .highlight_style(hl_style)
-                    .highlight_symbol("▸");
-                frame.render_stateful_widget(list, list_rect, &mut app.host_state);
-                app.areas.host_list = list_rect;
-            }
-        }
-    }
-
-    let hints = match app.setup_focus {
-        SetupFocus::FlakeInput => vec![
-            ("Enter", "load"),
-            ("Tab", "hosts"),
-            ("Alt+1..9", "local"),
-            ("Ctrl+U", "clear"),
-            ("?", "help"),
-            (
-                "Esc",
-                if app.findings.is_empty() {
-                    "quit"
-                } else {
-                    "back"
+                    ctrl_theme.label_style()
                 },
             ),
-        ],
-        SetupFocus::HostList => vec![
-            ("↑/↓", "select"),
-            ("Enter", "audit"),
-            ("f", "flake"),
-            ("r", "reload"),
-            ("?", "help"),
-            ("q", "quit"),
-        ],
-    };
-    draw_footer(frame, app, footer, &hints);
+            Span::raw(" "),
+        ]);
+        let input_right_title = Line::from(vec![
+            Span::raw(" "),
+            Span::styled("read-only", Style::default().fg(ctrl_theme.muted)),
+            Span::styled(" ─", input_border_style),
+        ]);
+        let input_block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Plain)
+            .border_style(input_border_style)
+            .title_top(input_title)
+            .title_top(input_right_title.alignment(Alignment::Right));
+        let inner = input_block.inner(rows[3]);
+        frame.render_widget(input_block, rows[3]);
+
+        let prompt_w: u16 = 3; // " ▸ "
+        let field_w = inner.width.saturating_sub(prompt_w.saturating_add(1));
+        let field_rect = Rect::new(inner.x.saturating_add(prompt_w), inner.y, field_w, 1);
+
+        if inner.height > 0 && inner.width >= prompt_w {
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    if input_focused { " ▸ " } else { "   " },
+                    Style::default().fg(ctrl_theme.primary),
+                )),
+                Rect::new(inner.x, inner.y, prompt_w, 1),
+            );
+
+            let display_input = if app.flake_input.is_empty() {
+                Line::from(Span::styled(
+                    "drop folder/flake.nix or type path / github:owner/repo",
+                    Style::default().fg(ctrl_theme.muted),
+                ))
+            } else {
+                Line::from(Span::styled(
+                    sanitize(&app.flake_input),
+                    Style::default().fg(ctrl_theme.text),
+                ))
+            };
+
+            let field_w_usize = usize::from(field_w.max(1));
+            let scroll_x = app
+                .flake_cursor
+                .saturating_sub(field_w_usize.saturating_sub(1));
+            let scroll_x_u16 = u16::try_from(scroll_x).unwrap_or(0);
+            frame.render_widget(
+                Paragraph::new(display_input).scroll((0, scroll_x_u16)),
+                field_rect,
+            );
+
+            if input_focused && field_w > 0 && controls_alpha >= 0.92 {
+                let offset = u16::try_from(app.flake_cursor.saturating_sub(scroll_x)).unwrap_or(0);
+                let cx = field_rect
+                    .x
+                    .saturating_add(offset.min(field_w.saturating_sub(1)));
+                frame.set_cursor_position((cx, field_rect.y));
+            }
+        }
+        app.areas.flake_input = rows[3];
+
+        // 4. Detected local flakes (only shown when local flakes actually exist)
+        if has_presets && rows[4].height > 0 {
+            let mut x = rows[4].x.saturating_add(1);
+            let y = rows[4].y;
+            let max_x = rows[4].x.saturating_add(rows[4].width);
+
+            let label = "local  ";
+            let lw = u16::try_from(label.len()).unwrap_or(7);
+            frame.render_widget(
+                Paragraph::new(Span::styled(label, ctrl_theme.label_style())),
+                Rect::new(x, y, lw.min(rows[4].width), 1),
+            );
+            x = x.saturating_add(lw);
+
+            for (i, preset) in app.presets.iter().enumerate() {
+                let chip = format!("[{}] {}", i + 1, sanitize(preset));
+                let cw = u16::try_from(chip.chars().count()).unwrap_or(0);
+                if x.saturating_add(cw) > max_x {
+                    break;
+                }
+                let chip_rect = Rect::new(x, y, cw, 1);
+                let is_current = app.flake_input == *preset;
+                let style = if is_current {
+                    Style::default()
+                        .fg(ctrl_theme.primary)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(ctrl_theme.muted)
+                };
+                frame.render_widget(Paragraph::new(Span::styled(chip, style)), chip_rect);
+                app.areas.preset_chips.push((chip_rect, preset.clone()));
+                x = x.saturating_add(cw).saturating_add(3);
+            }
+        }
+
+        // 5. Inline error message (§5.3: symbol + text + red)
+        if let Some(error) = &app.setup_error {
+            let err = Paragraph::new(Line::from(vec![
+                Span::styled("✗ ", Style::default().fg(ctrl_theme.error)),
+                Span::styled(sanitize(error), Style::default().fg(ctrl_theme.error)),
+            ]))
+            .wrap(Wrap { trim: true });
+            frame.render_widget(err, rows[5]);
+        }
+
+        // 6. Hosts list (clean borderless section with reverse-video selection §7.2)
+        if has_hosts && rows[6].height >= 2 {
+            if app.loading_hosts {
+                let spinner = spinner_frame(app.tick);
+                frame.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        Span::styled(
+                            format!("{spinner} "),
+                            Style::default().fg(ctrl_theme.primary),
+                        ),
+                        Span::styled(
+                            format!(
+                                "loading nixosConfigurations from {}...",
+                                sanitize(&app.flake_input)
+                            ),
+                            ctrl_theme.label_style(),
+                        ),
+                    ])),
+                    Rect::new(rows[6].x, rows[6].y.saturating_add(1), rows[6].width, 1),
+                );
+            } else {
+                let list_focused = app.setup_focus == SetupFocus::HostList;
+                let flake_label = app
+                    .loaded_flake
+                    .as_deref()
+                    .map(sanitize)
+                    .unwrap_or_default();
+
+                let header_y = rows[6].y.saturating_add(1);
+                let header = Line::from(vec![
+                    Span::styled(
+                        format!("hosts ({})", app.hosts.len()),
+                        if list_focused {
+                            Style::default()
+                                .fg(ctrl_theme.primary)
+                                .add_modifier(Modifier::BOLD)
+                        } else {
+                            ctrl_theme.title_style()
+                        },
+                    ),
+                    Span::styled(format!("  {flake_label}"), ctrl_theme.label_style()),
+                ]);
+                frame.render_widget(
+                    Paragraph::new(header),
+                    Rect::new(rows[6].x, header_y, rows[6].width, 1),
+                );
+
+                let list_y = header_y.saturating_add(1);
+                let list_h = rows[6]
+                    .y
+                    .saturating_add(rows[6].height)
+                    .saturating_sub(list_y);
+                if list_h > 0 {
+                    let list_rect = Rect::new(rows[6].x, list_y, rows[6].width, list_h);
+                    let items: Vec<ListItem> = app
+                        .hosts
+                        .iter()
+                        .map(|h| {
+                            ListItem::new(Line::from(Span::styled(
+                                format!("  {}", sanitize(h)),
+                                Style::default().fg(ctrl_theme.text),
+                            )))
+                        })
+                        .collect();
+
+                    let hl_style = if list_focused {
+                        Style::default()
+                            .fg(ctrl_theme.primary)
+                            .add_modifier(Modifier::REVERSED)
+                    } else {
+                        Style::default()
+                            .fg(ctrl_theme.text)
+                            .add_modifier(Modifier::BOLD)
+                    };
+
+                    let list = List::new(items)
+                        .highlight_style(hl_style)
+                        .highlight_symbol("▸");
+                    frame.render_stateful_widget(list, list_rect, &mut app.host_state);
+                    app.areas.host_list = list_rect;
+                }
+            }
+        }
+    }
+
+    if shell_alpha > 0.001 {
+        let hints = match app.setup_focus {
+            SetupFocus::FlakeInput => vec![
+                ("Enter", "load"),
+                ("Tab", "hosts"),
+                ("Alt+1..9", "local"),
+                ("Ctrl+U", "clear"),
+                ("?", "help"),
+                (
+                    "Esc",
+                    if app.findings.is_empty() {
+                        "quit"
+                    } else {
+                        "back"
+                    },
+                ),
+            ],
+            SetupFocus::HostList => vec![
+                ("↑/↓", "select"),
+                ("Enter", "audit"),
+                ("f", "flake"),
+                ("r", "reload"),
+                ("?", "help"),
+                ("q", "quit"),
+            ],
+        };
+        draw_footer_with_theme(frame, app, theme.faded(shell_alpha), footer, &hints);
+    }
 }
 
 fn draw_auditing(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -915,10 +1010,19 @@ fn draw_finding_details(frame: &mut Frame, app: &mut App, area: Rect) {
 
 /// Mono §1.4 footer key strip: bold key + dim label, 2+ spaces apart, zero pills.
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect, hints: &[(&str, &str)]) {
+    draw_footer_with_theme(frame, app, app.theme, area, hints);
+}
+
+fn draw_footer_with_theme(
+    frame: &mut Frame,
+    app: &App,
+    theme: Theme,
+    area: Rect,
+    hints: &[(&str, &str)],
+) {
     if area.width == 0 || area.height == 0 {
         return;
     }
-    let theme = app.theme;
 
     if let Some(toast) = &app.toast {
         let (sym, color) = if toast.is_error {
@@ -1342,6 +1446,14 @@ mod tests {
     #[test]
     fn setup_screen_renders_mono_frame_logo_and_input() {
         let mut app = App::new(None, None, Severity::Low);
+
+        // Initial frame plays the clean fullscreen splash without UI chrome.
+        let splash = render_to_string(&mut app, 100, 32);
+        assert!(!splash.contains("┌──"));
+        assert!(!splash.contains("read-only"));
+
+        // Settled Setup screen renders the full Mono frame, wordmark, and input.
+        app.intro_done = true;
         let wide = render_to_string(&mut app, 100, 32);
         assert!(wide.contains("┌──"));
         assert!(wide.contains("flakeaudit"));

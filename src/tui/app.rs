@@ -352,7 +352,7 @@ impl App {
     /// Advances animations, expires old toasts, and drains worker events.
     pub fn on_tick(&mut self) {
         self.tick = self.tick.wrapping_add(1);
-        if !self.intro_done && self.intro_started_at.elapsed().as_secs_f64() >= 1.15 {
+        if !self.intro_done && self.intro_started_at.elapsed().as_secs_f64() >= 1.84 {
             self.intro_done = true;
         }
         if let Some(toast) = &self.toast {
@@ -367,13 +367,13 @@ impl App {
         !self.intro_done && self.screen == Screen::Setup
     }
 
-    /// Cubic ease-out progress (`0.0..=1.0`) for the rapier piercing thrust.
+    /// Cubic ease-out progress (`0.0..=1.0`) for the fullscreen rapier thrust.
     pub fn intro_rapier_progress(&self) -> f64 {
         if self.intro_done {
             return 1.0;
         }
         let elapsed = self.intro_started_at.elapsed().as_secs_f64();
-        let t = ((elapsed - 0.08) / 0.56).clamp(0.0, 1.0);
+        let t = ((elapsed - 0.06) / 0.54).clamp(0.0, 1.0);
         1.0 - (1.0 - t).powi(3)
     }
 
@@ -383,8 +383,41 @@ impl App {
             return 1.0;
         }
         let elapsed = self.intro_started_at.elapsed().as_secs_f64();
-        let t = ((elapsed - 0.22) / 0.88).clamp(0.0, 1.0);
+        let t = ((elapsed - 0.20) / 0.70).clamp(0.0, 1.0);
         1.0 - (1.0 - t).powi(2)
+    }
+
+    /// Cubic ease-in-out progress (`0.0..=1.0`) for gliding the hero mark from
+    /// fullscreen center up into its resting position in the Setup UI.
+    pub fn intro_glide_progress(&self) -> f64 {
+        if self.intro_done {
+            return 1.0;
+        }
+        let elapsed = self.intro_started_at.elapsed().as_secs_f64();
+        let t = ((elapsed - 1.06) / 0.52).clamp(0.0, 1.0);
+        if t < 0.5 {
+            4.0 * t * t * t
+        } else {
+            1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+        }
+    }
+
+    /// Smooth fade-in (`0.0..=1.0`) for the outer Level 1 frame and footer.
+    pub fn intro_shell_alpha(&self) -> f64 {
+        if self.intro_done {
+            return 1.0;
+        }
+        let elapsed = self.intro_started_at.elapsed().as_secs_f64();
+        ((elapsed - 1.12) / 0.46).clamp(0.0, 1.0)
+    }
+
+    /// Smooth fade-in (`0.0..=1.0`) for the flake input box, presets, and hosts.
+    pub fn intro_controls_alpha(&self) -> f64 {
+        if self.intro_done {
+            return 1.0;
+        }
+        let elapsed = self.intro_started_at.elapsed().as_secs_f64();
+        ((elapsed - 1.36) / 0.46).clamp(0.0, 1.0)
     }
 
     pub fn drain_worker_events(&mut self) {
@@ -475,12 +508,18 @@ impl App {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
-        self.intro_done = true;
         // Ctrl+C always quits cleanly from anywhere.
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             self.cancel_active_job();
             self.should_quit = true;
             return;
+        }
+
+        if self.intro_active() {
+            self.intro_done = true;
+            if matches!(key.code, KeyCode::Esc | KeyCode::Char(' ')) {
+                return;
+            }
         }
 
         if self.show_help {

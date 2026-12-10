@@ -148,6 +148,44 @@ impl Theme {
     pub fn label_style(self) -> Style {
         Style::default().fg(self.muted).add_modifier(Modifier::DIM)
     }
+
+    /// Returns a copy of this theme smoothly faded from the dark terminal canvas
+    /// toward its full colors (`alpha` in `0.0..=1.0`), for silky 120–240Hz UI
+    /// materialization after the fullscreen splash.
+    pub fn faded(self, alpha: f64) -> Self {
+        let a = alpha.clamp(0.0, 1.0);
+        if a >= 0.999 {
+            return self;
+        }
+        let s = a * a * (3.0 - 2.0 * a);
+        let is_rgb = matches!(self.primary, Color::Rgb(..));
+        Self {
+            primary: fade_color(self.primary, s),
+            brand_white: fade_color(self.brand_white, s),
+            border: fade_color(self.border, s),
+            text: if is_rgb {
+                fade_color(self.brand_white, s)
+            } else {
+                self.text
+            },
+            muted: fade_color(self.muted, s),
+            ok: fade_color(self.ok, s),
+            error: fade_color(self.error, s),
+            warn: fade_color(self.warn, s),
+            info: fade_color(self.info, s),
+        }
+    }
+}
+
+fn fade_color(color: Color, intensity: f64) -> Color {
+    match color {
+        Color::Rgb(r, g, b) => Color::Rgb(
+            lerp_u8(0x12, r, intensity),
+            lerp_u8(0x15, g, intensity),
+            lerp_u8(0x1B, b, intensity),
+        ),
+        other => other,
+    }
 }
 
 /// Renders the 3-line blue-white `flakeaudit` ASCII art with a smooth
@@ -202,9 +240,9 @@ pub fn ascii_wordmark_lines(theme: Theme, progress: f64) -> Vec<Line<'static>> {
 
 fn faded_style(target: Color, dim_fallback: Color, intensity: f64) -> Style {
     if let Color::Rgb(tr, tg, tb) = target {
-        let r = lerp_u8(0x1B, tr, intensity);
-        let g = lerp_u8(0x20, tg, intensity);
-        let b = lerp_u8(0x2C, tb, intensity);
+        let r = lerp_u8(0x12, tr, intensity);
+        let g = lerp_u8(0x15, tg, intensity);
+        let b = lerp_u8(0x1B, tb, intensity);
         let mut style = Style::default().fg(Color::Rgb(r, g, b));
         if intensity >= 0.72 {
             style = style.add_modifier(Modifier::BOLD);
@@ -593,6 +631,19 @@ mod tests {
         assert_eq!(theme.primary, Color::Reset);
         assert_eq!(theme.error, Color::Reset);
         assert_eq!(theme.ok, Color::Reset);
+    }
+
+    #[test]
+    fn theme_faded_interpolates_rgb_and_restores_full_theme_at_one() {
+        let full = Theme::for_capability(ColorCapability::TrueColor);
+        let zero = full.faded(0.0);
+        let mid = full.faded(0.5);
+        let done = full.faded(1.0);
+        assert_eq!(zero.primary, Color::Rgb(0x12, 0x15, 0x1B));
+        assert_ne!(mid.primary, zero.primary);
+        assert_ne!(mid.primary, full.primary);
+        assert_eq!(done.primary, full.primary);
+        assert_eq!(done.text, Color::Reset);
     }
 
     #[test]
