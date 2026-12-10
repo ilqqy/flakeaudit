@@ -36,12 +36,27 @@ Failures come first, most severe first. Then come rules that could not be checke
 
 flakeaudit needs Nix with flakes. It enables `nix-command flakes` on each `nix eval` call, so you do not have to change `nix.conf`.
 
+Run directly without cloning:
+
 ```sh
-nix develop
-cargo build --release
+nix run github:ilqqy/flakeaudit
 ```
 
-The binary is `target/release/flakeaudit`.
+Or install into your Nix profile:
+
+```sh
+nix profile install github:ilqqy/flakeaudit
+```
+
+Or build from a local checkout:
+
+```sh
+nix build
+# or with Cargo inside the dev shell:
+nix develop -c cargo build --release
+```
+
+The Cargo binary is `target/release/flakeaudit`.
 
 ## Usage
 
@@ -70,10 +85,11 @@ The report goes to standard output. Progress and the host list go to standard er
 Examples:
 
 ```sh
-# List the hosts of the flake in the current directory (printed to standard error, exit code 2).
+# Launch the interactive TUI (or run directly from GitHub).
 flakeaudit
+nix run github:ilqqy/flakeaudit
 
-# Audit one host.
+# Audit one host in CLI mode.
 flakeaudit --flake /etc/nixos --host web01
 
 # JSON report for CI.
