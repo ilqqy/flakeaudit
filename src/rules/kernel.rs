@@ -56,6 +56,46 @@ pub fn rules() -> Vec<Rule> {
             fix: "security.protectKernelImage = true;".to_string(),
             check: check_protect_kernel_image,
         },
+        Rule {
+            id: "KERNEL-004".to_string(),
+            title: "Unprivileged process memory inspection (ptrace) is restricted".to_string(),
+            option_path: SYSCTL.to_string(),
+            applies_if: None,
+            severity: Severity::Medium,
+            rationale: "With kernel.yama.ptrace_scope set to 0, any process running under your \
+                        user can attach to another process (such as ssh-agent, gpg-agent, or a \
+                        browser) and dump secrets from its memory. Setting it to 1 restricts \
+                        ptrace to direct parent-child relationships."
+                .to_string(),
+            fix: "boot.kernel.sysctl.\"kernel.yama.ptrace_scope\" = 1;".to_string(),
+            check: check_ptrace_scope,
+        },
+        Rule {
+            id: "KERNEL-005".to_string(),
+            title: "Unprivileged eBPF is disabled".to_string(),
+            option_path: SYSCTL.to_string(),
+            applies_if: None,
+            severity: Severity::Medium,
+            rationale: "Unprivileged eBPF has been a recurring source of local privilege \
+                        escalation bugs in the Linux kernel. Disabling it restricts eBPF \
+                        loading to processes with CAP_BPF / CAP_SYS_ADMIN."
+                .to_string(),
+            fix: "boot.kernel.sysctl.\"kernel.unprivileged_bpf_disabled\" = 1;".to_string(),
+            check: check_unprivileged_bpf_disabled,
+        },
+        Rule {
+            id: "KERNEL-006".to_string(),
+            title: "IPv4 reverse-path filtering (rp_filter) is enabled".to_string(),
+            option_path: SYSCTL.to_string(),
+            applies_if: None,
+            severity: Severity::Low,
+            rationale: "net.ipv4.conf.all.rp_filter drops packets arriving on an interface that \
+                        does not match the routing table back to the source address, helping \
+                        prevent IP spoofing attacks (1 = strict, 2 = loose)."
+                .to_string(),
+            fix: "boot.kernel.sysctl.\"net.ipv4.conf.all.rp_filter\" = 1;".to_string(),
+            check: check_rp_filter,
+        },
     ]
 }
 
@@ -144,6 +184,40 @@ fn check_dmesg_restrict(value: &Value) -> Outcome {
 
 fn check_protect_kernel_image(value: &Value) -> Outcome {
     check_bool("protectKernelImage", value, true)
+}
+
+fn check_ptrace_scope(value: &Value) -> Outcome {
+    match sysctl_number(value, "kernel.yama.ptrace_scope") {
+        Ok(Some(n)) if (1..=3).contains(&n) => Outcome::Pass,
+        Ok(Some(n)) => Outcome::Fail(format!("kernel.yama.ptrace_scope is {n}")),
+        Ok(None) => Outcome::Fail(
+            "kernel.yama.ptrace_scope is not set (kernel default 0 allows any same-user ptrace)"
+                .to_string(),
+        ),
+        Err(text) => Outcome::Error(text),
+    }
+}
+
+fn check_unprivileged_bpf_disabled(value: &Value) -> Outcome {
+    match sysctl_number(value, "kernel.unprivileged_bpf_disabled") {
+        Ok(Some(1)) | Ok(Some(2)) => Outcome::Pass,
+        Ok(Some(n)) => Outcome::Fail(format!("kernel.unprivileged_bpf_disabled is {n}")),
+        Ok(None) => Outcome::Fail(
+            "kernel.unprivileged_bpf_disabled is not explicitly set to 1 or 2".to_string(),
+        ),
+        Err(text) => Outcome::Error(text),
+    }
+}
+
+fn check_rp_filter(value: &Value) -> Outcome {
+    match sysctl_number(value, "net.ipv4.conf.all.rp_filter") {
+        Ok(Some(1)) | Ok(Some(2)) => Outcome::Pass,
+        Ok(Some(n)) => Outcome::Fail(format!("net.ipv4.conf.all.rp_filter is {n}")),
+        Ok(None) => {
+            Outcome::Fail("net.ipv4.conf.all.rp_filter is not explicitly enabled".to_string())
+        }
+        Err(text) => Outcome::Error(text),
+    }
 }
 
 #[cfg(test)]

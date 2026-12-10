@@ -1,0 +1,45 @@
+{
+  "description": "Insecure settings for extended firewall, sudo, Nix, auth, kernel, AppArmor, and container rules.",
+  "options": {
+    "networking.firewall.enable": true,
+    "networking.firewall.allowedTCPPortRanges": [
+      { "from": 6000, "to": 6500 }
+    ],
+    "networking.firewall.allowedUDPPorts": [161, 11211],
+    "security.sudo.enable": true,
+    "security.sudo.extraRules": [
+      {
+        "users": ["alice"],
+        "groups": [],
+        "commands": [{ "command": "ALL", "options": ["NOPASSWD"] }]
+      }
+    ],
+    "services.displayManager.autoLogin.enable": true,
+    "nix.settings": {
+      "trusted-users": ["root"],
+      "extra-trusted-users": ["@wheel"],
+      "sandbox": false,
+      "require-sigs": false
+    },
+    "boot.kernel.sysctl": {
+      "kernel.yama.ptrace_scope": 0,
+      "kernel.unprivileged_bpf_disabled": 0,
+      "net.ipv4.conf.all.rp_filter": 0
+    },
+    "security.apparmor.enable": false,
+    "virtualisation.docker.enable": true
+  },
+  "expected": {
+    "FW-004": "fail",
+    "FW-005": "fail",
+    "SUDO-003": "fail",
+    "AUTH-001": "fail",
+    "NIX-002": "fail",
+    "NIX-003": "fail",
+    "KERNEL-004": "fail",
+    "KERNEL-005": "fail",
+    "KERNEL-006": "fail",
+    "SEC-001": "fail",
+    "CONT-001": "fail"
+  }
+}

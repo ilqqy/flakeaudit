@@ -1,0 +1,45 @@
+{
+  "description": "Hardened settings for extended firewall, sudo, Nix, auth, kernel, AppArmor, and container rules.",
+  "options": {
+    "networking.firewall.enable": true,
+    "networking.firewall.allowedTCPPortRanges": [
+      { "from": 8000, "to": 8080 }
+    ],
+    "networking.firewall.allowedUDPPorts": [5353, 41641],
+    "security.sudo.enable": true,
+    "security.sudo.extraRules": [
+      {
+        "users": [],
+        "groups": ["wheel"],
+        "commands": [{ "command": "ALL", "options": ["SETENV"] }]
+      }
+    ],
+    "services.displayManager.autoLogin.enable": false,
+    "nix.settings": {
+      "trusted-users": ["root"],
+      "extra-trusted-users": [],
+      "sandbox": true,
+      "require-sigs": true
+    },
+    "boot.kernel.sysctl": {
+      "kernel.yama.ptrace_scope": 1,
+      "kernel.unprivileged_bpf_disabled": 1,
+      "net.ipv4.conf.all.rp_filter": 1
+    },
+    "security.apparmor.enable": true,
+    "virtualisation.docker.enable": false
+  },
+  "expected": {
+    "FW-004": "pass",
+    "FW-005": "pass",
+    "SUDO-003": "pass",
+    "AUTH-001": "pass",
+    "NIX-002": "pass",
+    "NIX-003": "pass",
+    "KERNEL-004": "pass",
+    "KERNEL-005": "pass",
+    "KERNEL-006": "pass",
+    "SEC-001": "pass",
+    "CONT-001": "pass"
+  }
+}

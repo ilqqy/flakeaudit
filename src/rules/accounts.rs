@@ -39,6 +39,22 @@ pub fn rules() -> Vec<Rule> {
             check: check_exec_wheel_only,
         },
         Rule {
+            id: "SUDO-003".to_string(),
+            title: "sudo extraRules do not grant passwordless privileges".to_string(),
+            option_path: "security.sudo.extraRules".to_string(),
+            applies_if: Some(SUDO_ENABLED.to_string()),
+            severity: Severity::High,
+            rationale: "Even when wheelNeedsPassword is true, entries in security.sudo.extraRules \
+                        with the NOPASSWD option let matching users or groups run commands as \
+                        root without authenticating. A compromised process in that user session \
+                        can abuse those NOPASSWD commands silently."
+                .to_string(),
+            fix: "# Remove \"NOPASSWD\" from options in security.sudo.extraRules\n\
+                  # (or restrict it to a dedicated, minimal non-interactive command)."
+                .to_string(),
+            check: check_sudo_extra_rules,
+        },
+        Rule {
             id: "USERS-001".to_string(),
             title: "User accounts are managed only by the configuration".to_string(),
             option_path: "users.mutableUsers".to_string(),
@@ -57,6 +73,19 @@ pub fn rules() -> Vec<Rule> {
             check: check_mutable_users,
         },
         Rule {
+            id: "AUTH-001".to_string(),
+            title: "Graphical automatic login is disabled".to_string(),
+            option_path: "services.displayManager.autoLogin.enable".to_string(),
+            applies_if: None,
+            severity: Severity::High,
+            rationale: "With autoLogin enabled, anyone with physical access to the machine can \
+                        reboot it and immediately receive an unlocked user session without a \
+                        password."
+                .to_string(),
+            fix: "services.displayManager.autoLogin.enable = false;".to_string(),
+            check: check_auto_login,
+        },
+        Rule {
             id: "NIX-001".to_string(),
             title: "Only root is trusted by the Nix daemon".to_string(),
             option_path: "nix.settings.trusted-users".to_string(),
@@ -71,6 +100,32 @@ pub fn rules() -> Vec<Rule> {
                   nix.settings.trusted-users = [ \"root\" ];"
                 .to_string(),
             check: check_trusted_users,
+        },
+        Rule {
+            id: "NIX-002".to_string(),
+            title: "No extra untrusted users are added via extra-trusted-users".to_string(),
+            option_path: "nix.settings".to_string(),
+            applies_if: None,
+            severity: Severity::High,
+            rationale: "nix.settings.extra-trusted-users appends directly to the Nix daemon's \
+                        trusted-users list even when trusted-users itself only lists \"root\". \
+                        Any non-root entry grants root-equivalent privileges over the Nix store."
+                .to_string(),
+            fix: "nix.settings.extra-trusted-users = [ ];".to_string(),
+            check: check_extra_trusted_users,
+        },
+        Rule {
+            id: "NIX-003".to_string(),
+            title: "Nix build sandbox and store signature checks are enabled".to_string(),
+            option_path: "nix.settings".to_string(),
+            applies_if: None,
+            severity: Severity::High,
+            rationale: "Disabling the Nix sandbox lets package builds read arbitrary host files \
+                        and access the network, while setting require-sigs = false allows \
+                        unsigned binary cache substitutes into /nix/store."
+                .to_string(),
+            fix: "nix.settings.sandbox = true;\nnix.settings.require-sigs = true;".to_string(),
+            check: check_nix_sandbox_and_sigs,
         },
     ]
 }
@@ -87,27 +142,129 @@ fn check_mutable_users(value: &Value) -> Outcome {
     check_bool("mutableUsers", value, false)
 }
 
+fn check_auto_login(value: &Value) -> Outcome {
+    check_bool("services.displayManager.autoLogin.enable", value, false)
+}
+
+/// SUDO-003. Fails when any `security.sudo.extraRules` entry grants `NOPASSWD`
+/// to non-root users or any group.
+fn check_sudo_extra_rules(value: &Value) -> Outcome {
+    let Some(rules) = value.as_array() else {
+        return wrong_type("security.sudo.extraRules", "a list of sudo rules", value);
+    };
+
+    let mut offenders = Vec::new();
+    for entry in rules {
+        let Some(obj) = entry.as_object() else {
+            return Outcome::Error(format!(
+                "security.sudo.extraRules contains a non-object entry {entry}"
+            ));
+        };
+        let users: Vec<&str> = obj
+            .get("users")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let groups: Vec<&str> = obj
+            .get("groups")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+
+        // Rules applying strictly to root are benign.
+        let non_root_users: Vec<&str> = users.into_iter().filter(|&u| u != "root").collect();
+        if non_root_users.is_empty() && groups.is_empty() {
+            continue;
+        }
+
+        let Some(commands) = obj.get("commands").and_then(Value::as_array) else {
+            continue;
+        };
+        let has_nopasswd = commands.iter().any(|cmd| {
+            cmd.get("options")
+                .and_then(Value::as_array)
+                .is_some_and(|opts| opts.iter().any(|o| o.as_str() == Some("NOPASSWD")))
+        });
+        if has_nopasswd {
+            let mut subjects = Vec::new();
+            for u in non_root_users {
+                subjects.push(u.to_string());
+            }
+            for g in groups {
+                subjects.push(format!("%{g}"));
+            }
+            offenders.push(subjects.join(", "));
+        }
+    }
+
+    if offenders.is_empty() {
+        Outcome::Pass
+    } else {
+        Outcome::Fail(format!("NOPASSWD granted to {}", offenders.join("; ")))
+    }
+}
+
+fn check_extra_trusted_users(value: &Value) -> Outcome {
+    let Some(settings) = value.as_object() else {
+        return wrong_type("nix.settings", "an attribute set", value);
+    };
+    match settings.get("extra-trusted-users") {
+        None | Some(Value::Null) => Outcome::Pass,
+        Some(list) => check_trusted_user_list("extra-trusted-users", list),
+    }
+}
+
+fn check_nix_sandbox_and_sigs(value: &Value) -> Outcome {
+    let Some(settings) = value.as_object() else {
+        return wrong_type("nix.settings", "an attribute set", value);
+    };
+
+    let mut problems = Vec::new();
+    match settings.get("sandbox") {
+        None | Some(Value::Null) | Some(Value::Bool(true)) => {}
+        Some(Value::Bool(false)) => problems.push("sandbox is false".to_string()),
+        Some(Value::String(s)) if s == "relaxed" => {
+            problems.push("sandbox is \"relaxed\"".to_string());
+        }
+        Some(Value::String(s)) if s == "true" => {}
+        Some(other) => {
+            return Outcome::Error(format!("nix.settings.sandbox has unexpected value {other}"));
+        }
+    }
+
+    match settings.get("require-sigs") {
+        None | Some(Value::Null) | Some(Value::Bool(true)) => {}
+        Some(Value::Bool(false)) => problems.push("require-sigs is false".to_string()),
+        Some(other) => {
+            return Outcome::Error(format!(
+                "nix.settings.require-sigs: expected a boolean, got {other}"
+            ));
+        }
+    }
+
+    if problems.is_empty() {
+        Outcome::Pass
+    } else {
+        Outcome::Fail(problems.join("; "))
+    }
+}
+
 /// NIX-001. `value` must be a JSON array of strings.
-/// - Passes when every element is `"root"` (an empty list also passes).
-/// - Fails when any other entry is present, listing every such entry in
-///   list order, each in JSON quotes, joined by `, `, for example
-///   `trusted-users includes "@wheel", "alice"`.
-/// - Not an array: `wrong_type("trusted-users", "a list of strings", value)`.
-/// - An element that is not a string: an error naming that element.
 fn check_trusted_users(value: &Value) -> Outcome {
+    check_trusted_user_list("trusted-users", value)
+}
+
+fn check_trusted_user_list(name: &str, value: &Value) -> Outcome {
     let Some(elements) = value.as_array() else {
-        return wrong_type("trusted-users", "a list of strings", value);
+        return wrong_type(name, "a list of strings", value);
     };
 
     let mut others = Vec::new();
     for element in elements {
-        let Some(name) = element.as_str() else {
-            return Outcome::Error(format!(
-                "trusted-users contains a non-string value {element}"
-            ));
+        let Some(entry) = element.as_str() else {
+            return Outcome::Error(format!("{name} contains a non-string value {element}"));
         };
-        if name != "root" {
-            // Display of the JSON element keeps the double quotes.
+        if entry != "root" {
             others.push(element.to_string());
         }
     }
@@ -115,7 +272,7 @@ fn check_trusted_users(value: &Value) -> Outcome {
     if others.is_empty() {
         Outcome::Pass
     } else {
-        Outcome::Fail(format!("trusted-users includes {}", others.join(", ")))
+        Outcome::Fail(format!("{name} includes {}", others.join(", ")))
     }
 }
 
@@ -204,6 +361,55 @@ mod tests {
         assert_eq!(
             check_trusted_users(&json!(["alice", null])),
             Outcome::Error("trusted-users contains a non-string value null".to_string())
+        );
+    }
+
+    #[test]
+    fn sudo_extra_rules_detects_nopasswd_for_non_root() {
+        let clean = json!([
+            {
+                "users": ["root"],
+                "groups": [],
+                "commands": [{ "command": "ALL", "options": ["NOPASSWD"] }]
+            },
+            {
+                "users": [],
+                "groups": ["wheel"],
+                "commands": [{ "command": "ALL", "options": ["SETENV"] }]
+            }
+        ]);
+        assert_eq!(check_sudo_extra_rules(&clean), Outcome::Pass);
+
+        let risky = json!([
+            {
+                "users": ["alice"],
+                "groups": ["wheel"],
+                "commands": [{ "command": "ALL", "options": ["NOPASSWD"] }]
+            }
+        ]);
+        assert_eq!(
+            check_sudo_extra_rules(&risky),
+            Outcome::Fail("NOPASSWD granted to alice, %wheel".to_string())
+        );
+    }
+
+    #[test]
+    fn extra_trusted_users_and_sandbox_checks() {
+        assert_eq!(
+            check_extra_trusted_users(&json!({ "sandbox": true })),
+            Outcome::Pass
+        );
+        assert_eq!(
+            check_extra_trusted_users(&json!({ "extra-trusted-users": ["@wheel"] })),
+            Outcome::Fail("extra-trusted-users includes \"@wheel\"".to_string())
+        );
+        assert_eq!(
+            check_nix_sandbox_and_sigs(&json!({ "sandbox": true, "require-sigs": true })),
+            Outcome::Pass
+        );
+        assert_eq!(
+            check_nix_sandbox_and_sigs(&json!({ "sandbox": false, "require-sigs": false })),
+            Outcome::Fail("sandbox is false; require-sigs is false".to_string())
         );
     }
 }

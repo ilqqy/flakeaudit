@@ -25,20 +25,34 @@
           networking.firewall = {
             enable = true;
             allowedTCPPorts = tcpPorts;
+            allowedTCPPortRanges = [ ];
+            allowedUDPPorts = [ ];
             allowPing = false;
           };
           security.sudo = {
             enable = true;
             wheelNeedsPassword = true;
             execWheelOnly = true;
+            extraRules = [ ];
           };
           users.mutableUsers = false;
-          nix.settings.trusted-users = trustedUsers;
+          services.displayManager.autoLogin.enable = false;
+          nix.settings = {
+            trusted-users = trustedUsers;
+            extra-trusted-users = [ ];
+            sandbox = true;
+            require-sigs = true;
+          };
           boot.kernel.sysctl = {
             "kernel.kptr_restrict" = 2;
             "kernel.dmesg_restrict" = 1;
+            "kernel.yama.ptrace_scope" = 1;
+            "kernel.unprivileged_bpf_disabled" = 1;
+            "net.ipv4.conf.all.rp_filter" = 1;
           };
           security.protectKernelImage = true;
+          security.apparmor.enable = true;
+          virtualisation.docker.enable = false;
           security.auditd.enable = true;
         };
 
@@ -54,6 +68,7 @@
         # Replace the whole `security` set: no auditd attribute.
         security = {
           sudo = weakBase.security.sudo;
+          apparmor.enable = true;
           protectKernelImage = throw "synthetic evaluation failure";
         };
       };

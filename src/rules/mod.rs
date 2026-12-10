@@ -11,6 +11,7 @@ mod accounts;
 mod audit;
 mod firewall;
 mod kernel;
+mod services;
 mod ssh;
 
 /// Every rule, in the order reports list them.
@@ -20,6 +21,7 @@ pub fn all_rules() -> Vec<Rule> {
     rules.extend(firewall::rules());
     rules.extend(accounts::rules());
     rules.extend(kernel::rules());
+    rules.extend(services::rules());
     rules.extend(audit::rules());
     rules
 }

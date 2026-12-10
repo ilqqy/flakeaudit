@@ -29,6 +29,18 @@ const RISKY_TCP_PORTS: &[(u16, &str)] = &[
     (27017, "MongoDB"),
 ];
 
+/// UDP ports that should not be exposed on every interface: unauthenticated
+/// legacy services and classic DDoS amplification vectors.
+const RISKY_UDP_PORTS: &[(u16, &str)] = &[
+    (69, "TFTP"),
+    (111, "rpcbind"),
+    (137, "NetBIOS Name Service"),
+    (138, "NetBIOS Datagram"),
+    (161, "SNMP"),
+    (1900, "SSDP / UPnP"),
+    (11211, "memcached"),
+];
+
 pub fn rules() -> Vec<Rule> {
     vec![
         Rule {
@@ -75,6 +87,38 @@ pub fn rules() -> Vec<Rule> {
                 .to_string(),
             fix: "networking.firewall.allowPing = false;".to_string(),
             check: check_allow_ping,
+        },
+        Rule {
+            id: "FW-004".to_string(),
+            title: "No open TCP port range covers a risky service port".to_string(),
+            option_path: "networking.firewall.allowedTCPPortRanges".to_string(),
+            applies_if: Some(FIREWALL_ENABLED.to_string()),
+            severity: Severity::High,
+            rationale: "Wide entries in allowedTCPPortRanges open every port between `from` and \
+                        `to` on all interfaces, often accidentally exposing databases, Redis, \
+                        SMB, RDP, or Docker APIs that were never meant to be public."
+                .to_string(),
+            fix: "# Narrow allowedTCPPortRanges so it excludes risky service ports, or bind\n\
+                  # the range to a specific interface (such as a VPN):\n\
+                  networking.firewall.allowedTCPPortRanges = [ ];"
+                .to_string(),
+            check: check_risky_tcp_port_ranges,
+        },
+        Rule {
+            id: "FW-005".to_string(),
+            title: "No risky UDP service ports are open on all interfaces".to_string(),
+            option_path: "networking.firewall.allowedUDPPorts".to_string(),
+            applies_if: Some(FIREWALL_ENABLED.to_string()),
+            severity: Severity::High,
+            rationale: "Unauthenticated UDP services such as TFTP, SNMP, rpcbind, NetBIOS, \
+                        SSDP/UPnP, and memcached are common information-leak and reflection/\
+                        amplification targets when exposed on all interfaces."
+                .to_string(),
+            fix: "# Remove risky ports from networking.firewall.allowedUDPPorts and open them\n\
+                  # only on trusted interfaces (for example a VPN or LAN):\n\
+                  networking.firewall.allowedUDPPorts = [ ];"
+                .to_string(),
+            check: check_risky_udp_ports,
         },
     ]
 }
@@ -123,6 +167,84 @@ fn check_risky_tcp_ports(value: &Value) -> Outcome {
 
 fn check_allow_ping(value: &Value) -> Outcome {
     check_bool("allowPing", value, false)
+}
+
+fn check_risky_tcp_port_ranges(value: &Value) -> Outcome {
+    let Some(elements) = value.as_array() else {
+        return wrong_type("allowedTCPPortRanges", "a list of port ranges", value);
+    };
+
+    let mut ranges = Vec::with_capacity(elements.len());
+    for element in elements {
+        let Some(obj) = element.as_object() else {
+            return Outcome::Error(format!(
+                "allowedTCPPortRanges contains a non-range value {element}"
+            ));
+        };
+        let from = obj
+            .get("from")
+            .and_then(Value::as_u64)
+            .and_then(|n| u16::try_from(n).ok());
+        let to = obj
+            .get("to")
+            .and_then(Value::as_u64)
+            .and_then(|n| u16::try_from(n).ok());
+        match (from, to) {
+            (Some(f), Some(t)) if f <= t => ranges.push((f, t)),
+            _ => {
+                return Outcome::Error(format!(
+                    "allowedTCPPortRanges contains an invalid range {element}"
+                ));
+            }
+        }
+    }
+
+    let mut found = Vec::new();
+    for (port, service) in RISKY_TCP_PORTS {
+        if ranges.iter().any(|&(f, t)| *port >= f && *port <= t) {
+            found.push(format!("{port} ({service})"));
+        }
+    }
+
+    if found.is_empty() {
+        Outcome::Pass
+    } else {
+        Outcome::Fail(format!(
+            "TCP port ranges expose risky ports: {}",
+            found.join(", ")
+        ))
+    }
+}
+
+fn check_risky_udp_ports(value: &Value) -> Outcome {
+    let Some(elements) = value.as_array() else {
+        return wrong_type("allowedUDPPorts", "a list of port numbers", value);
+    };
+
+    let mut open_ports = Vec::new();
+    for element in elements {
+        match element.as_u64().and_then(|n| u16::try_from(n).ok()) {
+            Some(port) => open_ports.push(port),
+            None => {
+                return Outcome::Error(format!(
+                    "allowedUDPPorts contains a non-port value {element}"
+                ));
+            }
+        }
+    }
+
+    let mut found = Vec::new();
+    for (port, service) in RISKY_UDP_PORTS {
+        if open_ports.contains(port) {
+            found.push(format!("{port} ({service})"));
+        }
+    }
+
+    if found.is_empty() {
+        Outcome::Pass
+    } else {
+        Outcome::Fail(format!("risky UDP ports open: {}", found.join(", ")))
+    }
 }
 
 #[cfg(test)]
@@ -241,5 +363,35 @@ mod tests {
             check_risky_tcp_ports(&json!([3306, "x"])),
             Outcome::Error("allowedTCPPorts contains a non-port value \"x\"".to_string())
         );
+    }
+
+    #[test]
+    fn tcp_port_ranges_detect_risky_ports_and_validate_bounds() {
+        assert_eq!(check_risky_tcp_port_ranges(&json!([])), Outcome::Pass);
+        assert_eq!(
+            check_risky_tcp_port_ranges(&json!([{"from": 8000, "to": 8100}])),
+            Outcome::Pass
+        );
+        assert_eq!(
+            check_risky_tcp_port_ranges(&json!([{"from": 6000, "to": 6500}])),
+            Outcome::Fail("TCP port ranges expose risky ports: 6379 (Redis)".to_string())
+        );
+        assert!(matches!(
+            check_risky_tcp_port_ranges(&json!([{"from": 9000, "to": 8000}])),
+            Outcome::Error(_)
+        ));
+    }
+
+    #[test]
+    fn udp_ports_detect_risky_services_and_allow_safe_ports() {
+        assert_eq!(check_risky_udp_ports(&json!([5353, 41641])), Outcome::Pass);
+        assert_eq!(
+            check_risky_udp_ports(&json!([161, 11211])),
+            Outcome::Fail("risky UDP ports open: 161 (SNMP), 11211 (memcached)".to_string())
+        );
+        assert!(matches!(
+            check_risky_udp_ports(&json!(["161"])),
+            Outcome::Error(_)
+        ));
     }
 }
