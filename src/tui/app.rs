@@ -19,6 +19,8 @@ use crate::report::{count, display_order, render_json, render_markdown, Counts, 
 use crate::rules::all_rules;
 use crate::runner::{audit_with_progress, AuditProgress};
 
+use super::logo::Theme;
+
 /// Which main screen is currently displayed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -264,6 +266,7 @@ pub struct App {
 
     // Animation & layout
     pub tick: u64,
+    pub theme: Theme,
     pub areas: LayoutAreas,
 
     // Background worker coordination
@@ -285,7 +288,7 @@ impl App {
         let default_flake = initial_flake
             .clone()
             .or_else(|| presets.first().cloned())
-            .unwrap_or_else(|| ".".to_string());
+            .unwrap_or_default();
         let flake_cursor = default_flake.chars().count();
 
         let mut app = Self {
@@ -317,6 +320,7 @@ impl App {
             export_modal: None,
             toast: None,
             tick: 0,
+            theme: Theme::detect(),
             areas: LayoutAreas::default(),
             worker_tx,
             worker_rx,
@@ -517,16 +521,13 @@ impl App {
                     }
                     if rect_contains(self.areas.host_list, col, row) && !self.hosts.is_empty() {
                         self.setup_focus = SetupFocus::HostList;
-                        // Inner rows start 1 cell below top border.
-                        let inner_top = self.areas.host_list.y.saturating_add(1);
-                        if row >= inner_top {
-                            let idx = self.host_state.offset() + usize::from(row - inner_top);
-                            if idx < self.hosts.len() {
-                                let already_selected = self.host_state.selected() == Some(idx);
-                                self.host_state.select(Some(idx));
-                                if already_selected {
-                                    self.audit_selected_host();
-                                }
+                        let idx =
+                            self.host_state.offset() + usize::from(row - self.areas.host_list.y);
+                        if idx < self.hosts.len() {
+                            let already_selected = self.host_state.selected() == Some(idx);
+                            self.host_state.select(Some(idx));
+                            if already_selected {
+                                self.audit_selected_host();
                             }
                         }
                     }
@@ -539,14 +540,12 @@ impl App {
                         }
                     }
                     if rect_contains(self.areas.findings_list, col, row) {
-                        let inner_top = self.areas.findings_list.y.saturating_add(1);
-                        if row >= inner_top {
-                            let idx = self.finding_state.offset() + usize::from(row - inner_top);
-                            let count = self.filtered_findings().len();
-                            if idx < count {
-                                self.finding_state.select(Some(idx));
-                                self.detail_scroll = 0;
-                            }
+                        let idx = self.finding_state.offset()
+                            + usize::from(row - self.areas.findings_list.y);
+                        let count = self.filtered_findings().len();
+                        if idx < count {
+                            self.finding_state.select(Some(idx));
+                            self.detail_scroll = 0;
                         }
                     }
                 }

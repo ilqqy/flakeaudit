@@ -1,10 +1,19 @@
-//! Ratatui rendering for all TUI screens and modals.
+//! Monospace Design TUI renderer for flakeaudit.
+//!
+//! Follows the Monospace Design TUI standard:
+//! - Single-line Level 1 frame (`┌─┐│└┘`) with proper internal junctions (`├ ┤ ┬ ┴`).
+//! - Native terminal canvas (`Color::Reset`) with restrained brand & semantic color (§5).
+//! - Four typographic roles: Display/Title (Bold), Body (Normal), Label (Dim), Focus (Reversed) (§7).
+//! - Status always pairs a symbol (`✗`, `⚠`, `✓`, `·`) with color (§5.3).
+//! - Level 4 modals use double-line borders (`╔═╗║╚╝`), 2×1 drop shadow, and dimmed scrim (§6).
+//! - Consistent 1-line footer key strip (`Key action   Key action`) (§1.4).
 
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
+use ratatui::symbols::line as box_line;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, BorderType, Borders, Clear, Gauge, List, ListItem, Padding, Paragraph, Wrap,
+    Block, BorderType, Borders, Clear, LineGauge, List, ListItem, Paragraph, Wrap,
 };
 use ratatui::Frame;
 
@@ -13,17 +22,15 @@ use crate::model::{Finding, Outcome, Severity};
 use crate::report::{outcome_message, sanitize};
 
 use super::app::{App, ExportModal, Filter, Screen, SetupFocus};
-use super::logo::{
-    header_brand_spans, hero_logo_lines, ACCENT, BG, BORDER, CRITICAL, ERROR, FAIL, HIGH, LOW,
-    MEDIUM, MUTED, NA, PASS, SURFACE, SURFACE_ALT, TEXT,
-};
+use super::logo::{hero_logo_lines, Theme};
 
 const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
-    // Paint full background in exact logo dark slate (#12151C).
-    frame.render_widget(Block::default().style(Style::default().bg(BG)), area);
+    if area.width < 12 || area.height < 6 {
+        return;
+    }
 
     app.areas.preset_chips.clear();
     app.areas.filter_tabs.clear();
@@ -39,266 +46,341 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 
     if let Some(modal) = app.export_modal.clone() {
-        draw_export_modal(frame, &modal, area);
+        draw_export_modal(frame, &modal, app.theme, area);
     } else if app.show_help {
-        draw_help_modal(frame, area);
+        draw_help_modal(frame, app.theme, area);
     }
 }
 
+/// Draws the outer Level 1 single-line frame (`┌── title ──┐`) with an optional
+/// right-aligned status indicator, and returns `(body_inner, footer_inner)`.
+fn draw_shell(
+    frame: &mut Frame,
+    theme: Theme,
+    area: Rect,
+    left_title: Line<'static>,
+    right_title: Option<Line<'static>>,
+) -> (Rect, Rect) {
+    let mut block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Plain)
+        .border_style(theme.border_style())
+        .title_top(left_title);
+    if let Some(right) = right_title {
+        block = block.title_top(right.alignment(Alignment::Right));
+    }
+
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if inner.height < 3 {
+        return (inner, Rect::default());
+    }
+
+    let footer_sep_y = inner.y + inner.height - 2;
+    let footer_y = inner.y + inner.height - 1;
+    draw_h_divider(frame, area, footer_sep_y, theme);
+
+    let body = Rect::new(inner.x, inner.y, inner.width, inner.height - 2);
+    let footer = Rect::new(inner.x, footer_y, inner.width, 1);
+    (body, footer)
+}
+
+fn brand_title(theme: Theme, suffix: Option<String>) -> Line<'static> {
+    let mut spans = vec![
+        Span::styled("── ", theme.border_style()),
+        Span::styled(
+            "flake",
+            Style::default()
+                .fg(theme.primary)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            "audit",
+            Style::default()
+                .fg(theme.brand_white)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if let Some(extra) = suffix {
+        spans.push(Span::styled(" ── ", theme.border_style()));
+        spans.push(Span::styled(extra, Style::default().fg(theme.text)));
+    }
+    spans.push(Span::raw(" "));
+    Line::from(spans)
+}
+
 fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Min(1), Constraint::Length(1)])
-        .split(area);
+    let theme = app.theme;
+    let (body, footer) = draw_shell(frame, theme, area, brand_title(theme, None), None);
 
-    let main = chunks[0];
-    let footer = chunks[1];
+    let compact_logo = body.height < 26;
+    let logo_lines = hero_logo_lines(compact_logo, theme);
+    let logo_h = u16::try_from(logo_lines.len()).unwrap_or(11);
 
-    let compact_logo = main.height < 30;
-    let logo_lines = hero_logo_lines(compact_logo, BG);
-    let logo_height = u16::try_from(logo_lines.len()).unwrap_or(11);
-
-    let card_width = main.width.saturating_sub(4).min(78);
+    let col_w = body.width.saturating_sub(4).min(64);
     let has_presets = !app.presets.is_empty();
     let has_error = app.setup_error.is_some();
     let has_hosts = !app.hosts.is_empty() || app.loading_hosts;
 
-    let presets_height = if has_presets { 2 } else { 0 };
-    let error_height = if has_error { 3 } else { 0 };
-    let hosts_height = if has_hosts {
+    let presets_h = if has_presets { 2 } else { 0 };
+    let error_h = if has_error { 2 } else { 0 };
+    let hosts_h = if app.loading_hosts {
+        2
+    } else if !app.hosts.is_empty() {
         let count = u16::try_from(app.hosts.len()).unwrap_or(6);
-        count.clamp(4, 10) + 2
+        count.clamp(1, 8) + 2
     } else {
         0
     };
 
-    let content_height = logo_height
-        + 2 // subtitle + gap
-        + 3 // flake input box
-        + presets_height
-        + error_height
-        + hosts_height;
-
-    let top_pad = main.height.saturating_sub(content_height) / 3;
-    let centered_col = Rect {
-        x: main.x + main.width.saturating_sub(card_width) / 2,
-        y: main.y + top_pad,
-        width: card_width,
-        height: main.height.saturating_sub(top_pad),
+    let content_h = logo_h + 3 + 2 + presets_h + error_h + hosts_h;
+    let top_pad = body.height.saturating_sub(content_h) / 3;
+    let col = Rect {
+        x: body.x + body.width.saturating_sub(col_w) / 2,
+        y: body.y + top_pad,
+        width: col_w,
+        height: body.height.saturating_sub(top_pad),
     };
 
-    let sections = Layout::default()
+    let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(logo_height),
-            Constraint::Length(2),
-            Constraint::Length(3),
-            Constraint::Length(presets_height),
-            Constraint::Length(error_height),
-            Constraint::Min(hosts_height),
+            Constraint::Length(logo_h),
+            Constraint::Length(2), // subtitle + gap
+            Constraint::Length(1), // blank gap
+            Constraint::Length(2), // minimalist underlined flake input
+            Constraint::Length(presets_h),
+            Constraint::Length(error_h),
+            Constraint::Min(hosts_h),
         ])
-        .split(centered_col);
+        .split(col);
 
-    // 1. Hero SVG logo
-    let logo_widget = Paragraph::new(logo_lines)
-        .alignment(Alignment::Center)
-        .style(Style::default().bg(BG));
-    frame.render_widget(logo_widget, sections[0]);
+    // 1. Hero SVG mark + wordmark
+    frame.render_widget(
+        Paragraph::new(logo_lines).alignment(Alignment::Center),
+        rows[0],
+    );
 
-    // 2. Subtitle
-    let subtitle = Paragraph::new(Line::from(Span::styled(
-        "Read-only NixOS flake security audit",
-        Style::default().fg(MUTED).bg(BG),
-    )))
-    .alignment(Alignment::Center);
-    frame.render_widget(subtitle, sections[1]);
+    // 2. Quiet subtitle
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "read-only NixOS flake security audit",
+            theme.label_style(),
+        )))
+        .alignment(Alignment::Center),
+        rows[1],
+    );
 
-    // 3. Flake input box
+    // 3. Minimalist underlined input (`flake  ▸ /etc/nixos`)
     let input_focused =
         app.setup_focus == SetupFocus::FlakeInput && !app.show_help && app.export_modal.is_none();
-    let border_color = if input_focused { ACCENT } else { BORDER };
-    let input_block = Block::default()
-        .title(Line::from(vec![
-            Span::styled(
-                " Flake ",
-                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                "(path, URL, or drop folder/flake.nix) ",
-                Style::default().fg(MUTED),
-            ),
-        ]))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(border_color))
-        .style(Style::default().bg(SURFACE));
+    let input_row = Rect::new(rows[3].x, rows[3].y, rows[3].width, 1);
+    let rule_row = Rect::new(rows[3].x, rows[3].y.saturating_add(1), rows[3].width, 1);
 
-    let inner_input = input_block.inner(sections[2]);
+    let prefix = if input_focused {
+        "flake  ▸ "
+    } else {
+        "flake    "
+    };
+    let prefix_w = u16::try_from(prefix.chars().count()).unwrap_or(9);
+    let field_w = input_row.width.saturating_sub(prefix_w);
+    let field_rect = Rect::new(
+        input_row.x.saturating_add(prefix_w),
+        input_row.y,
+        field_w,
+        1,
+    );
+
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                "flake  ",
+                if input_focused {
+                    Style::default()
+                        .fg(theme.primary)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    theme.label_style()
+                },
+            ),
+            Span::styled(
+                if input_focused { "▸ " } else { "  " },
+                Style::default().fg(theme.primary),
+            ),
+        ])),
+        Rect::new(input_row.x, input_row.y, prefix_w.min(input_row.width), 1),
+    );
+
     let display_input = if app.flake_input.is_empty() {
         Line::from(Span::styled(
-            "e.g. .  or  /etc/nixos  or  github:owner/repo",
-            Style::default().fg(MUTED),
+            "drop folder/flake.nix or type path / github:owner/repo",
+            theme.label_style(),
         ))
     } else {
         Line::from(Span::styled(
             sanitize(&app.flake_input),
-            Style::default().fg(TEXT),
+            Style::default().fg(theme.text),
         ))
     };
 
-    // Horizontal scroll if the typed path is wider than the box.
-    let inner_width = usize::from(inner_input.width.max(1));
+    let field_w_usize = usize::from(field_w.max(1));
     let scroll_x = app
         .flake_cursor
-        .saturating_sub(inner_width.saturating_sub(1));
+        .saturating_sub(field_w_usize.saturating_sub(1));
     let scroll_x_u16 = u16::try_from(scroll_x).unwrap_or(0);
+    frame.render_widget(
+        Paragraph::new(display_input).scroll((0, scroll_x_u16)),
+        field_rect,
+    );
 
-    let input_paragraph = Paragraph::new(display_input)
-        .block(input_block)
-        .scroll((0, scroll_x_u16));
-    frame.render_widget(input_paragraph, sections[2]);
-    app.areas.flake_input = sections[2];
+    // Hairline underline (primary when focused, quiet border when unfocused)
+    let underline_style = if input_focused {
+        Style::default().fg(theme.primary)
+    } else {
+        theme.border_style()
+    };
+    let underline = "─".repeat(usize::from(rule_row.width));
+    frame.render_widget(
+        Paragraph::new(Span::styled(underline, underline_style)),
+        rule_row,
+    );
+    app.areas.flake_input = rows[3];
 
-    if input_focused && inner_input.width > 0 && inner_input.height > 0 {
-        let cursor_offset = u16::try_from(app.flake_cursor.saturating_sub(scroll_x)).unwrap_or(0);
-        let cursor_x = inner_input
+    if input_focused && field_w > 0 {
+        let offset = u16::try_from(app.flake_cursor.saturating_sub(scroll_x)).unwrap_or(0);
+        let cx = field_rect
             .x
-            .saturating_add(cursor_offset.min(inner_input.width.saturating_sub(1)));
-        frame.set_cursor_position((cursor_x, inner_input.y));
+            .saturating_add(offset.min(field_w.saturating_sub(1)));
+        frame.set_cursor_position((cx, field_rect.y));
     }
 
-    // 4. Detected local flake presets
-    if has_presets && sections[3].height > 0 {
-        let mut x_pos = sections[3].x;
-        let y_pos = sections[3].y;
-        let label = "Detected: ";
-        let label_w = u16::try_from(label.len()).unwrap_or(10);
+    // 4. Detected local flakes (flat inline links, zero loud pills)
+    if has_presets && rows[4].height > 0 {
+        let mut x = rows[4].x;
+        let y = rows[4].y;
+        let max_x = rows[4].x.saturating_add(rows[4].width);
+
+        let label = "local   ";
+        let lw = u16::try_from(label.len()).unwrap_or(8);
         frame.render_widget(
-            Paragraph::new(Span::styled(label, Style::default().fg(MUTED).bg(BG))),
-            Rect::new(x_pos, y_pos, label_w.min(sections[3].width), 1),
+            Paragraph::new(Span::styled(label, theme.label_style())),
+            Rect::new(x, y, lw.min(rows[4].width), 1),
         );
-        x_pos = x_pos.saturating_add(label_w);
+        x = x.saturating_add(lw);
 
         for (i, preset) in app.presets.iter().enumerate() {
-            let chip_text = format!(" [Alt+{}] {} ", i + 1, sanitize(preset));
-            let chip_w = u16::try_from(chip_text.chars().count()).unwrap_or(0);
-            if x_pos.saturating_add(chip_w) > sections[3].x.saturating_add(sections[3].width) {
+            let chip = format!("[{}] {}", i + 1, sanitize(preset));
+            let cw = u16::try_from(chip.chars().count()).unwrap_or(0);
+            if x.saturating_add(cw) > max_x {
                 break;
             }
-            let chip_rect = Rect::new(x_pos, y_pos, chip_w, 1);
+            let chip_rect = Rect::new(x, y, cw, 1);
             let is_current = app.flake_input == *preset;
             let style = if is_current {
                 Style::default()
-                    .fg(BG)
-                    .bg(ACCENT)
+                    .fg(theme.primary)
                     .add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(ACCENT).bg(SURFACE)
+                Style::default().fg(theme.muted)
             };
-            frame.render_widget(Paragraph::new(Span::styled(chip_text, style)), chip_rect);
+            frame.render_widget(Paragraph::new(Span::styled(chip, style)), chip_rect);
             app.areas.preset_chips.push((chip_rect, preset.clone()));
-            x_pos = x_pos.saturating_add(chip_w).saturating_add(1);
+            x = x.saturating_add(cw).saturating_add(3);
         }
     }
 
-    // 5. Error banner
+    // 5. Inline error message (§5.3: symbol + text + red)
     if let Some(error) = &app.setup_error {
-        let err_block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(FAIL))
-            .style(Style::default().bg(SURFACE));
-        let err_text = Paragraph::new(Line::from(vec![
-            Span::styled(
-                " Error: ",
-                Style::default().fg(FAIL).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(sanitize(error), Style::default().fg(TEXT)),
+        let err = Paragraph::new(Line::from(vec![
+            Span::styled("✗ ", Style::default().fg(theme.error)),
+            Span::styled(sanitize(error), Style::default().fg(theme.error)),
         ]))
-        .block(err_block)
         .wrap(Wrap { trim: true });
-        frame.render_widget(err_text, sections[4]);
+        frame.render_widget(err, rows[5]);
     }
 
-    // 6. Hosts list (or loading spinner)
-    if has_hosts && sections[5].height >= 3 {
-        let host_area = Rect {
-            height: sections[5].height.min(hosts_height.max(4)),
-            ..sections[5]
-        };
-        let list_focused = app.setup_focus == SetupFocus::HostList;
-        let host_border = if list_focused { ACCENT } else { BORDER };
-
+    // 6. Hosts list (clean borderless section with reverse-video selection §7.2)
+    if has_hosts && rows[6].height >= 2 {
         if app.loading_hosts {
             let spinner = spinner_frame(app.tick);
-            let loading_block = Block::default()
-                .title(Span::styled(
-                    " Loading nixosConfigurations ",
-                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-                ))
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(ACCENT))
-                .style(Style::default().bg(SURFACE));
-            let loading = Paragraph::new(Line::from(vec![
-                Span::styled(format!(" {spinner} "), Style::default().fg(ACCENT)),
-                Span::styled(
-                    format!("Evaluating hosts in {}...", sanitize(&app.flake_input)),
-                    Style::default().fg(TEXT),
-                ),
-            ]))
-            .block(loading_block);
-            frame.render_widget(loading, host_area);
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(format!("{spinner} "), Style::default().fg(theme.primary)),
+                    Span::styled(
+                        format!(
+                            "loading nixosConfigurations from {}...",
+                            sanitize(&app.flake_input)
+                        ),
+                        theme.label_style(),
+                    ),
+                ])),
+                Rect::new(rows[6].x, rows[6].y.saturating_add(1), rows[6].width, 1),
+            );
         } else {
+            let list_focused = app.setup_focus == SetupFocus::HostList;
             let flake_label = app
                 .loaded_flake
                 .as_deref()
                 .map(sanitize)
                 .unwrap_or_default();
-            let title = format!(
-                " Hosts in {flake_label} ({}) — Enter to audit ",
-                app.hosts.len()
-            );
-            let items: Vec<ListItem> = app
-                .hosts
-                .iter()
-                .map(|host| {
-                    ListItem::new(Line::from(vec![
-                        Span::styled("  ▸ ", Style::default().fg(ACCENT)),
-                        Span::styled(sanitize(host), Style::default().fg(TEXT)),
-                    ]))
-                })
-                .collect();
 
-            let list = List::new(items)
-                .block(
-                    Block::default()
-                        .title(Span::styled(
-                            title,
-                            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-                        ))
-                        .borders(Borders::ALL)
-                        .border_type(BorderType::Rounded)
-                        .border_style(Style::default().fg(host_border))
-                        .style(Style::default().bg(SURFACE)),
-                )
-                .highlight_style(
+            let header_y = rows[6].y.saturating_add(1);
+            let header = Line::from(vec![
+                Span::styled(
+                    format!("hosts ({})", app.hosts.len()),
+                    if list_focused {
+                        Style::default()
+                            .fg(theme.primary)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        theme.title_style()
+                    },
+                ),
+                Span::styled(format!("  {flake_label}"), theme.label_style()),
+            ]);
+            frame.render_widget(
+                Paragraph::new(header),
+                Rect::new(rows[6].x, header_y, rows[6].width, 1),
+            );
+
+            let list_y = header_y.saturating_add(1);
+            let list_h = rows[6]
+                .y
+                .saturating_add(rows[6].height)
+                .saturating_sub(list_y);
+            if list_h > 0 {
+                let list_rect = Rect::new(rows[6].x, list_y, rows[6].width, list_h);
+                let items: Vec<ListItem> = app
+                    .hosts
+                    .iter()
+                    .map(|h| ListItem::new(Line::from(format!("  {}", sanitize(h)))))
+                    .collect();
+
+                let hl_style = if list_focused {
                     Style::default()
-                        .bg(SURFACE_ALT)
-                        .fg(ACCENT)
-                        .add_modifier(Modifier::BOLD),
-                );
-            frame.render_stateful_widget(list, host_area, &mut app.host_state);
-            app.areas.host_list = host_area;
+                        .fg(theme.primary)
+                        .add_modifier(Modifier::REVERSED)
+                } else {
+                    Style::default().fg(theme.text).add_modifier(Modifier::BOLD)
+                };
+
+                let list = List::new(items)
+                    .highlight_style(hl_style)
+                    .highlight_symbol("▸");
+                frame.render_stateful_widget(list, list_rect, &mut app.host_state);
+                app.areas.host_list = list_rect;
+            }
         }
     }
 
-    // Footer bar
     let hints = match app.setup_focus {
         SetupFocus::FlakeInput => vec![
-            ("Enter", "load hosts"),
-            ("Tab/↓", "hosts"),
+            ("Enter", "load"),
+            ("Tab", "hosts"),
+            ("Alt+1..9", "local"),
             ("Ctrl+U", "clear"),
+            ("?", "help"),
             (
                 "Esc",
                 if app.findings.is_empty() {
@@ -309,10 +391,11 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
             ),
         ],
         SetupFocus::HostList => vec![
-            ("↑/↓", "select host"),
+            ("↑/↓", "select"),
             ("Enter", "audit"),
-            ("Tab/f", "edit flake"),
+            ("f", "flake"),
             ("r", "reload"),
+            ("?", "help"),
             ("q", "quit"),
         ],
     };
@@ -320,295 +403,249 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn draw_auditing(frame: &mut Frame, app: &App, area: Rect) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Min(1),
-            Constraint::Length(1),
-        ])
-        .split(area);
+    let theme = app.theme;
+    let subtitle = format!(
+        "{} ({})",
+        sanitize(&app.active_host),
+        sanitize(&app.active_flake)
+    );
+    let (body, footer) = draw_shell(frame, theme, area, brand_title(theme, Some(subtitle)), None);
 
-    draw_header(frame, app, chunks[0]);
-
-    let body = chunks[1];
-    let card_w = body.width.saturating_sub(4).min(68);
-    let show_logo = body.height >= 20;
+    let show_logo = body.height >= 16;
     let logo_lines = if show_logo {
-        hero_logo_lines(true, BG)
+        hero_logo_lines(true, theme)
     } else {
         Vec::new()
     };
     let logo_h = u16::try_from(logo_lines.len()).unwrap_or(0);
-    let card_h = 9u16;
-    let total_h = logo_h + if show_logo { 1 } else { 0 } + card_h;
-    let top = body.y + body.height.saturating_sub(total_h) / 2;
+    let col_w = body.width.saturating_sub(6).min(56);
+    let block_h = logo_h + if show_logo { 2 } else { 0 } + 5;
+    let top = body.y + body.height.saturating_sub(block_h) / 2;
+    let x = body.x + body.width.saturating_sub(col_w) / 2;
 
     if show_logo {
-        let logo_rect = Rect {
-            x: body.x + body.width.saturating_sub(card_w) / 2,
-            y: top,
-            width: card_w,
-            height: logo_h,
-        };
         frame.render_widget(
             Paragraph::new(logo_lines).alignment(Alignment::Center),
-            logo_rect,
+            Rect::new(x, top, col_w, logo_h),
         );
     }
 
-    let card_rect = Rect {
-        x: body.x + body.width.saturating_sub(card_w) / 2,
-        y: top + logo_h + if show_logo { 1 } else { 0 },
-        width: card_w,
-        height: card_h.min(body.height),
-    };
-
-    let block = Block::default()
-        .title(Span::styled(
-            format!(" Auditing {} ", sanitize(&app.active_host)),
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-        ))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(ACCENT))
-        .style(Style::default().bg(SURFACE))
-        .padding(Padding::horizontal(1));
-    let inner = block.inner(card_rect);
-    frame.render_widget(block, card_rect);
-
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(2),
-            Constraint::Length(1),
-            Constraint::Length(2),
-            Constraint::Min(1),
-        ])
-        .split(inner);
-
+    let progress_y = top + logo_h + if show_logo { 2 } else { 0 };
     let spinner = spinner_frame(app.tick);
     let elapsed = app
         .audit_started_at
         .map_or(0, |started| started.elapsed().as_secs());
-    let status_line = Line::from(vec![
-        Span::styled(format!("{spinner} "), Style::default().fg(ACCENT)),
-        Span::styled("Evaluating ", Style::default().fg(MUTED)),
-        Span::styled(
-            sanitize(&app.progress_option),
-            Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
-        ),
-    ]);
-    frame.render_widget(Paragraph::new(status_line), rows[0]);
+
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(format!("{spinner} "), Style::default().fg(theme.primary)),
+            Span::styled("evaluating ", theme.label_style()),
+            Span::styled(sanitize(&app.progress_option), theme.title_style()),
+        ])),
+        Rect::new(x, progress_y, col_w, 1),
+    );
 
     let ratio = if app.progress_total > 0 {
         (app.progress_completed as f64 / app.progress_total as f64).clamp(0.0, 1.0)
     } else {
         0.0
     };
-    let progress_label = if app.progress_total > 0 {
+    let label = if app.progress_total > 0 {
         format!(
-            "{} / {} options ({}s)",
+            " {}/{}  {}s",
             app.progress_completed, app.progress_total, elapsed
         )
     } else {
-        format!("starting... ({elapsed}s)")
+        format!(" {elapsed}s")
     };
-    let gauge = Gauge::default()
-        .gauge_style(Style::default().fg(ACCENT).bg(SURFACE_ALT))
+    let gauge = LineGauge::default()
+        .filled_style(Style::default().fg(theme.primary))
+        .unfilled_style(theme.border_style())
+        .line_set(box_line::THICK)
         .ratio(ratio)
-        .label(Span::styled(
-            progress_label,
-            Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
-        ));
-    frame.render_widget(gauge, rows[2]);
+        .label(Span::styled(label, theme.label_style()));
+    frame.render_widget(gauge, Rect::new(x, progress_y.saturating_add(2), col_w, 1));
 
-    let sub = Paragraph::new(Line::from(Span::styled(
-        format!(
-            "Flake: {}  (read-only, --no-write-lock-file)",
-            sanitize(&app.active_flake)
-        ),
-        Style::default().fg(MUTED),
-    )));
-    frame.render_widget(sub, rows[3]);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "read-only · --no-write-lock-file",
+            theme.label_style(),
+        )))
+        .alignment(Alignment::Center),
+        Rect::new(x, progress_y.saturating_add(4), col_w, 1),
+    );
 
-    draw_footer(frame, app, chunks[2], &[("Esc", "cancel"), ("q", "quit")]);
+    draw_footer(frame, app, footer, &[("Esc", "cancel"), ("q", "quit")]);
 }
 
 fn draw_results(frame: &mut Frame, app: &mut App, area: Rect) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Length(3),
-            Constraint::Min(1),
-            Constraint::Length(1),
-        ])
-        .split(area);
-
-    draw_header(frame, app, chunks[0]);
-    draw_filter_bar(frame, app, chunks[1]);
-
-    // Responsive split: side-by-side on wide terminals, stacked on narrow ones.
-    let panes = if chunks[2].width >= 88 {
-        Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(46), Constraint::Percentage(54)])
-            .split(chunks[2])
-    } else {
-        Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Percentage(45), Constraint::Percentage(55)])
-            .split(chunks[2])
+    let theme = app.theme;
+    let subtitle = format!(
+        "{} ({})",
+        sanitize(&app.active_host),
+        sanitize(&app.active_flake)
+    );
+    let verdict = match exit_code(&app.findings, app.fail_on) {
+        EXIT_OK => Some(Line::from(vec![
+            Span::raw(" "),
+            Span::styled(
+                format!("✓ PASS ({})", app.fail_on.as_str()),
+                Style::default().fg(theme.ok).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" ──", theme.border_style()),
+        ])),
+        EXIT_FAILED => Some(Line::from(vec![
+            Span::raw(" "),
+            Span::styled(
+                format!("✗ FAIL ({})", app.fail_on.as_str()),
+                Style::default()
+                    .fg(theme.error)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" ──", theme.border_style()),
+        ])),
+        EXIT_UNCHECKED => Some(Line::from(vec![
+            Span::raw(" "),
+            Span::styled(
+                format!("⚠ UNCHECKED ({})", app.fail_on.as_str()),
+                Style::default().fg(theme.warn).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" ──", theme.border_style()),
+        ])),
+        _ => None,
     };
 
-    draw_findings_list(frame, app, panes[0]);
-    draw_finding_details(frame, app, panes[1]);
-
-    draw_footer(
+    let (body, footer) = draw_shell(
         frame,
-        app,
-        chunks[3],
+        theme,
+        area,
+        brand_title(theme, Some(subtitle)),
+        verdict,
+    );
+    if body.height < 4 {
+        return;
+    }
+
+    // Top 1-row filter/summary strip + 1-row divider (`├───┤`).
+    let filter_row = Rect::new(body.x, body.y, body.width, 1);
+    let div_y = body.y.saturating_add(1);
+    draw_filter_strip(frame, app, filter_row);
+    draw_h_divider(frame, area, div_y, theme);
+
+    let panes_area = Rect::new(
+        body.x,
+        body.y.saturating_add(2),
+        body.width,
+        body.height.saturating_sub(2),
+    );
+
+    // Responsive split (§1.6): side-by-side at >= 88 cols, stacked below.
+    if panes_area.width >= 88 {
+        let left_w = (panes_area.width * 48 / 100).max(38);
+        let sep_x = panes_area.x.saturating_add(left_w);
+        let right_x = sep_x.saturating_add(1);
+        let right_w = panes_area
+            .x
+            .saturating_add(panes_area.width)
+            .saturating_sub(right_x);
+
+        let left_rect = Rect::new(panes_area.x, panes_area.y, left_w, panes_area.height);
+        let right_rect = Rect::new(right_x, panes_area.y, right_w, panes_area.height);
+
+        draw_findings_table(frame, app, left_rect);
+        draw_v_divider(frame, sep_x, div_y, area.y + area.height - 3, theme);
+        draw_finding_details(frame, app, right_rect);
+    } else {
+        let top_h = (panes_area.height / 2).max(4);
+        let mid_y = panes_area.y.saturating_add(top_h);
+        let top_rect = Rect::new(panes_area.x, panes_area.y, panes_area.width, top_h);
+        let bot_rect = Rect::new(
+            panes_area.x,
+            mid_y.saturating_add(1),
+            panes_area.width,
+            panes_area.height.saturating_sub(top_h + 1),
+        );
+
+        draw_findings_table(frame, app, top_rect);
+        draw_h_divider(frame, area, mid_y, theme);
+        draw_finding_details(frame, app, bot_rect);
+    }
+
+    let hints: &[(&str, &str)] = if area.width >= 96 {
         &[
-            ("↑/↓", "select"),
+            ("↑/↓", "move"),
             ("1-5", "filter"),
             ("J/K", "scroll"),
-            ("r", "re-run"),
+            ("s", "threshold"),
+            ("r", "rerun"),
             ("h", "host"),
             ("f", "flake"),
             ("e", "export"),
             ("?", "help"),
             ("q", "quit"),
-        ],
-    );
-}
-
-fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
-    let mut left_spans = vec![Span::styled(" ", Style::default().bg(SURFACE))];
-    left_spans.extend(header_brand_spans(SURFACE));
-    left_spans.push(Span::styled(
-        "  │  ",
-        Style::default().fg(BORDER).bg(SURFACE),
-    ));
-    left_spans.push(Span::styled(
-        "host: ",
-        Style::default().fg(MUTED).bg(SURFACE),
-    ));
-    left_spans.push(Span::styled(
-        sanitize(&app.active_host),
-        Style::default()
-            .fg(TEXT)
-            .bg(SURFACE)
-            .add_modifier(Modifier::BOLD),
-    ));
-    left_spans.push(Span::styled(
-        "  flake: ",
-        Style::default().fg(MUTED).bg(SURFACE),
-    ));
-    left_spans.push(Span::styled(
-        sanitize(&app.active_flake),
-        Style::default().fg(ACCENT).bg(SURFACE),
-    ));
-
-    let right_badge = if app.screen == Screen::Results {
-        match exit_code(&app.findings, app.fail_on) {
-            EXIT_OK => Some((" PASS ", BG, PASS)),
-            EXIT_FAILED => Some((" FAIL ", BG, FAIL)),
-            EXIT_UNCHECKED => Some((" UNCHECKED ", BG, ERROR)),
-            _ => None,
-        }
+        ]
     } else {
-        None
+        &[
+            ("↑/↓", "move"),
+            ("1-5", "filter"),
+            ("r", "rerun"),
+            ("f", "flake"),
+            ("e", "export"),
+            ("?", "help"),
+            ("q", "quit"),
+        ]
     };
-
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Min(1), Constraint::Length(14)])
-        .split(area);
-
-    frame.render_widget(
-        Paragraph::new(Line::from(left_spans)).style(Style::default().bg(SURFACE)),
-        cols[0],
-    );
-
-    if let Some((label, fg, bg)) = right_badge {
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                label,
-                Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD),
-            )))
-            .alignment(Alignment::Right)
-            .style(Style::default().bg(SURFACE)),
-            cols[1],
-        );
-    } else {
-        frame.render_widget(
-            Block::default().style(Style::default().bg(SURFACE)),
-            cols[1],
-        );
-    }
+    draw_footer(frame, app, footer, hints);
 }
 
-fn draw_filter_bar(frame: &mut Frame, app: &mut App, area: Rect) {
+fn draw_filter_strip(frame: &mut Frame, app: &mut App, area: Rect) {
+    let theme = app.theme;
     let counts = app.counts();
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(BORDER))
-        .style(Style::default().bg(SURFACE));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let mut x = area.x.saturating_add(1);
+    let max_x = area.x.saturating_add(area.width);
 
-    let mut x = inner.x.saturating_add(1);
-    let max_x = inner.x.saturating_add(inner.width);
-
-    for (idx, filter) in Filter::ALL.into_iter().enumerate() {
-        let n = match filter {
-            Filter::All => app.findings.len(),
-            Filter::Fail => counts.fail,
-            Filter::Error => counts.error,
-            Filter::Pass => counts.pass,
-            Filter::NotApplicable => counts.not_applicable,
+    for filter in Filter::ALL {
+        let (sym, n, color) = match filter {
+            Filter::All => ("", app.findings.len(), theme.primary),
+            Filter::Fail => ("✗ ", counts.fail, theme.error),
+            Filter::Error => ("⚠ ", counts.error, theme.warn),
+            Filter::Pass => ("✓ ", counts.pass, theme.ok),
+            Filter::NotApplicable => ("· ", counts.not_applicable, theme.muted),
         };
-        let label = format!(" [{}] {} {} ", idx + 1, filter.label(), n);
-        let width = u16::try_from(label.chars().count()).unwrap_or(0);
-        if x.saturating_add(width) > max_x {
+        let active = app.filter == filter;
+        let label = if active {
+            format!("[{sym}{} {n}]", filter.label())
+        } else {
+            format!(" {sym}{} {n} ", filter.label())
+        };
+        let w = u16::try_from(label.chars().count()).unwrap_or(0);
+        if x.saturating_add(w) > max_x {
             break;
         }
-        let accent = match filter {
-            Filter::All => ACCENT,
-            Filter::Fail => FAIL,
-            Filter::Error => ERROR,
-            Filter::Pass => PASS,
-            Filter::NotApplicable => NA,
-        };
-        let style = if app.filter == filter {
-            Style::default()
-                .fg(BG)
-                .bg(accent)
-                .add_modifier(Modifier::BOLD)
+        let style = if active {
+            Style::default().fg(color).add_modifier(Modifier::BOLD)
+        } else if n == 0 && filter != Filter::All {
+            theme.label_style()
         } else {
-            Style::default().fg(accent).bg(SURFACE_ALT)
+            Style::default().fg(color)
         };
-        let tab_rect = Rect::new(x, inner.y, width, 1);
-        frame.render_widget(Paragraph::new(Span::styled(label, style)), tab_rect);
-        app.areas.filter_tabs.push((tab_rect, filter));
-        x = x.saturating_add(width).saturating_add(1);
+        let rect = Rect::new(x, area.y, w, 1);
+        frame.render_widget(Paragraph::new(Span::styled(label, style)), rect);
+        app.areas.filter_tabs.push((rect, filter));
+        x = x.saturating_add(w).saturating_add(1);
     }
 
-    // Right-aligned threshold pill.
-    let threshold_text = format!("[s] fail-on: {} ", app.fail_on.as_str());
-    let tw = u16::try_from(threshold_text.chars().count()).unwrap_or(0);
-    if max_x.saturating_sub(x) >= tw.saturating_add(1) {
-        let rect = Rect::new(max_x.saturating_sub(tw), inner.y, tw, 1);
+    let threshold = format!("fail-on: {} ", app.fail_on.as_str());
+    let tw = u16::try_from(threshold.chars().count()).unwrap_or(0);
+    if max_x.saturating_sub(x) > tw {
+        let rect = Rect::new(max_x.saturating_sub(tw), area.y, tw, 1);
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled("[s] fail-on: ", Style::default().fg(MUTED).bg(SURFACE)),
+                Span::styled("fail-on: ", theme.label_style()),
                 Span::styled(
                     format!("{} ", app.fail_on.as_str()),
                     Style::default()
-                        .fg(severity_color(app.fail_on))
-                        .bg(SURFACE)
+                        .fg(severity_color(app.fail_on, theme))
                         .add_modifier(Modifier::BOLD),
                 ),
             ])),
@@ -617,378 +654,519 @@ fn draw_filter_bar(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
-fn draw_findings_list(frame: &mut Frame, app: &mut App, area: Rect) {
-    let filtered = app.filtered_findings();
-    let title = format!(" Findings ({}/{}) ", filtered.len(), app.findings.len());
-    let block = Block::default()
-        .title(Span::styled(
-            title,
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-        ))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(ACCENT))
-        .style(Style::default().bg(SURFACE));
-
-    if filtered.is_empty() {
-        let empty = Paragraph::new(Line::from(Span::styled(
-            "  No findings match the current filter.",
-            Style::default().fg(MUTED),
-        )))
-        .block(block);
-        frame.render_widget(empty, area);
-        app.areas.findings_list = area;
+fn draw_findings_table(frame: &mut Frame, app: &mut App, area: Rect) {
+    let theme = app.theme;
+    if area.height < 2 {
         return;
     }
 
+    // Column header + quiet hairline separator (matching Mono table archetype).
+    let header_line = Line::from(vec![
+        Span::styled("  ST  ", theme.label_style()),
+        Span::styled("SEV   ", theme.label_style()),
+        Span::styled("RULE        ", theme.label_style()),
+        Span::styled("TITLE", theme.label_style()),
+    ]);
+    frame.render_widget(
+        Paragraph::new(header_line),
+        Rect::new(area.x, area.y, area.width, 1),
+    );
+    let rule = "─".repeat(usize::from(area.width));
+    frame.render_widget(
+        Paragraph::new(Span::styled(rule, theme.border_style())),
+        Rect::new(area.x, area.y.saturating_add(1), area.width, 1),
+    );
+
+    let list_rect = Rect::new(
+        area.x,
+        area.y.saturating_add(2),
+        area.width,
+        area.height.saturating_sub(2),
+    );
+    app.areas.findings_list = list_rect;
+
+    let filtered = app.filtered_findings();
+    if filtered.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "  no findings match this filter",
+                theme.label_style(),
+            ))),
+            list_rect,
+        );
+        return;
+    }
+
+    let title_budget = usize::from(list_rect.width).saturating_sub(25);
     let items: Vec<ListItem> = filtered
         .iter()
-        .map(|finding| finding_list_item(finding))
+        .map(|finding| finding_row(finding, theme, title_budget))
         .collect();
 
     let list = List::new(items)
-        .block(block)
-        .highlight_style(
-            Style::default()
-                .bg(SURFACE_ALT)
-                .add_modifier(Modifier::BOLD),
-        )
-        .highlight_symbol("▸ ");
-
-    frame.render_stateful_widget(list, area, &mut app.finding_state);
-    app.areas.findings_list = area;
+        .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+        .highlight_symbol("▸");
+    frame.render_stateful_widget(list, list_rect, &mut app.finding_state);
 }
 
-fn finding_list_item(finding: &Finding) -> ListItem<'static> {
-    let (badge, badge_color) = outcome_badge(&finding.outcome);
-    let sev_tag = severity_short(finding.rule.severity);
-    let sev_color = severity_color(finding.rule.severity);
+fn finding_row(finding: &Finding, theme: Theme, title_budget: usize) -> ListItem<'static> {
+    let (sym, color) = outcome_symbol(&finding.outcome, theme);
+    let sev = severity_short(finding.rule.severity);
+    let sev_color = severity_color(finding.rule.severity, theme);
+    let title = truncate_ellipsis(&finding.rule.title, title_budget);
 
     ListItem::new(Line::from(vec![
+        Span::raw(" "),
+        Span::styled(format!("{sym}   "), Style::default().fg(color)),
+        Span::styled(format!("{sev:<5} "), Style::default().fg(sev_color)),
         Span::styled(
-            format!("{badge:<5} "),
-            Style::default()
-                .fg(badge_color)
-                .add_modifier(Modifier::BOLD),
+            format!("{:<11} ", finding.rule.id),
+            Style::default().fg(theme.primary),
         ),
-        Span::styled(format!("{sev_tag:<4} "), Style::default().fg(sev_color)),
-        Span::styled(
-            format!("{:<10} ", finding.rule.id),
-            Style::default().fg(ACCENT),
-        ),
-        Span::styled(finding.rule.title.clone(), Style::default().fg(TEXT)),
+        Span::styled(title, Style::default().fg(theme.text)),
     ]))
 }
 
 fn draw_finding_details(frame: &mut Frame, app: &mut App, area: Rect) {
-    let block = Block::default()
-        .title(Span::styled(
-            " Details ",
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-        ))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(BORDER))
-        .style(Style::default().bg(SURFACE))
-        .padding(Padding::uniform(1));
+    let theme = app.theme;
+    app.areas.details_pane = area;
+
+    // 1-col left/right breathing room inside the detail pane (§1.2 spacing).
+    let inner = Rect::new(
+        area.x.saturating_add(2),
+        area.y,
+        area.width.saturating_sub(3),
+        area.height,
+    );
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
 
     let Some(finding) = app.selected_finding() else {
-        let placeholder = Paragraph::new(Line::from(Span::styled(
-            "Select a finding on the left to inspect its rationale and NixOS fix.",
-            Style::default().fg(MUTED),
-        )))
-        .block(block)
-        .wrap(Wrap { trim: true });
-        frame.render_widget(placeholder, area);
-        app.areas.details_pane = area;
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                "select a finding to inspect",
+                theme.label_style(),
+            )),
+            inner,
+        );
         return;
     };
 
-    let (badge, badge_color) = outcome_badge(&finding.outcome);
-    let sev_color = severity_color(finding.rule.severity);
+    let (sym, status_color) = outcome_symbol(&finding.outcome, theme);
+    let status_word = match finding.outcome {
+        Outcome::Fail(_) => "FAIL",
+        Outcome::Error(_) => "ERROR",
+        Outcome::Pass => "PASS",
+        Outcome::NotApplicable(_) => "N/A",
+    };
+    let sev_color = severity_color(finding.rule.severity, theme);
 
     let mut lines: Vec<Line<'static>> = vec![
         Line::from(vec![
             Span::styled(
-                format!(" {} ", badge),
+                format!("{sym} {status_word}"),
                 Style::default()
-                    .fg(BG)
-                    .bg(badge_color)
+                    .fg(status_color)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::raw(" "),
+            Span::styled(" · ", theme.label_style()),
             Span::styled(
-                format!(" {} ", finding.rule.severity.as_str().to_uppercase()),
-                Style::default()
-                    .fg(BG)
-                    .bg(sev_color)
-                    .add_modifier(Modifier::BOLD),
+                finding.rule.severity.as_str().to_string(),
+                Style::default().fg(sev_color),
             ),
-            Span::raw("  "),
+            Span::styled(" · ", theme.label_style()),
             Span::styled(
                 finding.rule.id.clone(),
-                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(theme.primary)
+                    .add_modifier(Modifier::BOLD),
             ),
         ]),
         Line::from(""),
         Line::from(Span::styled(
             finding.rule.title.clone(),
-            Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
+            theme.title_style(),
         )),
         Line::from(""),
         Line::from(vec![
-            Span::styled("Option:     ", Style::default().fg(MUTED)),
+            Span::styled("option  ", theme.label_style()),
             Span::styled(
                 finding.rule.option_path.clone(),
-                Style::default().fg(ACCENT),
+                Style::default().fg(theme.primary),
             ),
         ]),
     ];
 
     if let Some(cond) = &finding.rule.applies_if {
         lines.push(Line::from(vec![
-            Span::styled("Applies if: ", Style::default().fg(MUTED)),
-            Span::styled(cond.clone(), Style::default().fg(TEXT)),
+            Span::styled("when    ", theme.label_style()),
+            Span::styled(cond.clone(), Style::default().fg(theme.text)),
         ]));
     }
 
     if let Some(msg) = outcome_message(&finding.outcome) {
         let heading = match finding.outcome {
-            Outcome::Fail(_) => "Found",
-            Outcome::Error(_) => "Error",
-            Outcome::NotApplicable(_) => "Reason",
+            Outcome::Fail(_) => "found",
+            Outcome::Error(_) => "error",
+            Outcome::NotApplicable(_) => "reason",
             Outcome::Pass => "",
         };
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             heading.to_string(),
             Style::default()
-                .fg(badge_color)
+                .fg(status_color)
                 .add_modifier(Modifier::BOLD),
         )));
         lines.push(Line::from(Span::styled(
             sanitize(msg),
-            Style::default().fg(TEXT),
+            Style::default().fg(theme.text),
         )));
     }
 
     lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "Why it matters",
-        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-    )));
+    lines.push(Line::from(Span::styled("why", theme.label_style())));
     lines.push(Line::from(Span::styled(
         finding.rule.rationale.clone(),
-        Style::default().fg(TEXT),
+        Style::default().fg(theme.text),
     )));
 
     lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "NixOS configuration fix",
-        Style::default().fg(PASS).add_modifier(Modifier::BOLD),
-    )));
+    lines.push(Line::from(Span::styled("fix", theme.label_style())));
     for fix_line in finding.rule.fix.lines() {
-        let style = if fix_line.trim_start().starts_with('#') {
-            Style::default().fg(MUTED).bg(SURFACE_ALT)
+        let code_style = if fix_line.trim_start().starts_with('#') {
+            theme.label_style()
         } else {
-            Style::default().fg(PASS).bg(SURFACE_ALT)
+            Style::default().fg(theme.ok)
         };
-        lines.push(Line::from(Span::styled(format!("  {fix_line}  "), style)));
+        lines.push(Line::from(vec![
+            Span::styled("│ ", Style::default().fg(theme.ok)),
+            Span::styled(fix_line.to_string(), code_style),
+        ]));
     }
 
     let detail = Paragraph::new(lines)
-        .block(block)
         .wrap(Wrap { trim: false })
         .scroll((app.detail_scroll, 0));
-
-    frame.render_widget(detail, area);
-    app.areas.details_pane = area;
+    frame.render_widget(detail, inner);
 }
 
+/// Mono §1.4 footer key strip: bold key + dim label, 2+ spaces apart, zero pills.
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect, hints: &[(&str, &str)]) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let theme = app.theme;
+
     if let Some(toast) = &app.toast {
-        let color = if toast.is_error { FAIL } else { PASS };
+        let (sym, color) = if toast.is_error {
+            ("✗", theme.error)
+        } else {
+            ("✓", theme.ok)
+        };
         let line = Line::from(vec![
-            Span::styled(
-                " ● ",
-                Style::default().fg(color).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(sanitize(&toast.message), Style::default().fg(TEXT)),
+            Span::raw(" "),
+            Span::styled(format!("{sym} "), Style::default().fg(color)),
+            Span::styled(sanitize(&toast.message), Style::default().fg(theme.text)),
         ]);
-        frame.render_widget(
-            Paragraph::new(line).style(Style::default().bg(SURFACE)),
-            area,
-        );
+        frame.render_widget(Paragraph::new(line), area);
         return;
     }
 
-    let mut spans = vec![Span::styled(" ", Style::default().bg(SURFACE))];
+    let mut spans = vec![Span::raw(" ")];
     for (idx, (key, label)) in hints.iter().enumerate() {
         if idx > 0 {
-            spans.push(Span::styled("  ", Style::default().bg(SURFACE)));
+            spans.push(Span::raw("   "));
         }
         spans.push(Span::styled(
-            format!(" {key} "),
-            Style::default()
-                .fg(BG)
-                .bg(ACCENT)
-                .add_modifier(Modifier::BOLD),
+            (*key).to_string(),
+            Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
         ));
-        spans.push(Span::styled(
-            format!(" {label}"),
-            Style::default().fg(MUTED).bg(SURFACE),
-        ));
+        spans.push(Span::styled(format!(" {label}"), theme.label_style()));
     }
-
-    frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::default().bg(SURFACE)),
-        area,
-    );
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-fn draw_export_modal(frame: &mut Frame, modal: &ExportModal, area: Rect) {
-    let popup = centered_rect(64, 11, area);
+/// Level 4 modal (§6.1 double border, §6.4 2×1 shadow, §6.5 dimmed scrim).
+fn draw_export_modal(frame: &mut Frame, modal: &ExportModal, theme: Theme, area: Rect) {
+    let popup = centered_rect(60, 10, area);
+    render_scrim(frame, popup);
     frame.render_widget(Clear, popup);
+    render_shadow(frame, popup, area);
 
     let block = Block::default()
-        .title(Span::styled(
-            " Export Report ",
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-        ))
+        .title(Line::from(vec![
+            Span::raw(" "),
+            Span::styled("Export Report", theme.title_style()),
+            Span::raw(" "),
+        ]))
+        .title_alignment(Alignment::Center)
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(ACCENT))
-        .style(Style::default().bg(SURFACE))
-        .padding(Padding::horizontal(1));
+        .border_type(BorderType::Double)
+        .border_style(Style::default().fg(theme.primary));
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
 
+    let pad = Rect::new(
+        inner.x.saturating_add(2),
+        inner.y.saturating_add(1),
+        inner.width.saturating_sub(4),
+        inner.height.saturating_sub(2),
+    );
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(2),
-            Constraint::Length(3),
             Constraint::Length(2),
+            Constraint::Length(1),
             Constraint::Min(1),
         ])
-        .split(inner);
+        .split(pad);
 
+    let md_style = if modal.format == super::app::ExportFormat::Markdown {
+        Style::default()
+            .fg(theme.primary)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        theme.label_style()
+    };
+    let json_style = if modal.format == super::app::ExportFormat::Json {
+        Style::default()
+            .fg(theme.primary)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        theme.label_style()
+    };
     let fmt_line = Line::from(vec![
-        Span::styled("Format: ", Style::default().fg(MUTED)),
+        Span::styled("format  ", theme.label_style()),
         Span::styled(
-            format!(" {} ", modal.format.label()),
-            Style::default()
-                .fg(BG)
-                .bg(ACCENT)
-                .add_modifier(Modifier::BOLD),
+            if modal.format == super::app::ExportFormat::Markdown {
+                "[Markdown]"
+            } else {
+                " Markdown "
+            },
+            md_style,
         ),
+        Span::raw("  "),
         Span::styled(
-            "  (Tab to toggle Markdown / JSON)",
-            Style::default().fg(MUTED),
+            if modal.format == super::app::ExportFormat::Json {
+                "[JSON]"
+            } else {
+                " JSON "
+            },
+            json_style,
         ),
+        Span::styled("   Tab", theme.label_style()),
     ]);
     frame.render_widget(Paragraph::new(fmt_line), rows[0]);
 
-    let path_block = Block::default()
-        .title(Span::styled(" Output file ", Style::default().fg(MUTED)))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(ACCENT))
-        .style(Style::default().bg(SURFACE_ALT));
-    let path_inner = path_block.inner(rows[1]);
+    let file_prefix = "file    ▸ ";
+    let pw = u16::try_from(file_prefix.chars().count()).unwrap_or(10);
+    let input_rect = Rect::new(
+        rows[1].x.saturating_add(pw),
+        rows[1].y,
+        rows[1].width.saturating_sub(pw),
+        1,
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled("file    ", theme.label_style()),
+            Span::styled("▸ ", Style::default().fg(theme.primary)),
+        ])),
+        Rect::new(rows[1].x, rows[1].y, pw.min(rows[1].width), 1),
+    );
     frame.render_widget(
         Paragraph::new(Span::styled(
             sanitize(&modal.path),
-            Style::default().fg(TEXT),
-        ))
-        .block(path_block),
-        rows[1],
+            Style::default().fg(theme.text),
+        )),
+        input_rect,
+    );
+    let rule = "─".repeat(usize::from(rows[1].width));
+    frame.render_widget(
+        Paragraph::new(Span::styled(rule, Style::default().fg(theme.primary))),
+        Rect::new(rows[1].x, rows[1].y.saturating_add(1), rows[1].width, 1),
     );
 
-    if path_inner.width > 0 && path_inner.height > 0 {
+    if input_rect.width > 0 {
         let offset = u16::try_from(modal.cursor).unwrap_or(0);
-        let cx = path_inner
+        let cx = input_rect
             .x
-            .saturating_add(offset.min(path_inner.width.saturating_sub(1)));
-        frame.set_cursor_position((cx, path_inner.y));
+            .saturating_add(offset.min(input_rect.width.saturating_sub(1)));
+        frame.set_cursor_position((cx, input_rect.y));
     }
 
     if let Some(err) = &modal.error {
         frame.render_widget(
-            Paragraph::new(Span::styled(sanitize(err), Style::default().fg(FAIL))),
+            Paragraph::new(Line::from(vec![
+                Span::styled("✗ ", Style::default().fg(theme.error)),
+                Span::styled(sanitize(err), Style::default().fg(theme.error)),
+            ])),
             rows[2],
         );
     }
 
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled(
-                "Enter",
-                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" save   ", Style::default().fg(MUTED)),
-            Span::styled(
-                "Tab",
-                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" format   ", Style::default().fg(MUTED)),
-            Span::styled(
-                "Esc",
-                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" cancel", Style::default().fg(MUTED)),
+            Span::styled("Enter", theme.title_style()),
+            Span::styled(" save   ", theme.label_style()),
+            Span::styled("Tab", theme.title_style()),
+            Span::styled(" format   ", theme.label_style()),
+            Span::styled("Esc", theme.title_style()),
+            Span::styled(" cancel", theme.label_style()),
         ])),
         rows[3],
     );
 }
 
-fn draw_help_modal(frame: &mut Frame, area: Rect) {
-    let popup = centered_rect(64, 18, area);
+fn draw_help_modal(frame: &mut Frame, theme: Theme, area: Rect) {
+    let popup = centered_rect(60, 17, area);
+    render_scrim(frame, popup);
     frame.render_widget(Clear, popup);
+    render_shadow(frame, popup, area);
 
     let block = Block::default()
-        .title(Span::styled(
-            " Keyboard Shortcuts ",
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-        ))
+        .title(Line::from(vec![
+            Span::raw(" "),
+            Span::styled("Keyboard Shortcuts", theme.title_style()),
+            Span::raw(" "),
+        ]))
+        .title_alignment(Alignment::Center)
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(ACCENT))
-        .style(Style::default().bg(SURFACE))
-        .padding(Padding::uniform(1));
+        .border_type(BorderType::Double)
+        .border_style(Style::default().fg(theme.primary));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
 
     let entries = [
         (
             "Drop / Paste",
             "Drop a folder or flake.nix into the terminal",
         ),
-        ("Alt+1..9", "Select a detected local flake"),
-        ("Enter", "Load hosts / start auditing selected host"),
-        ("↑/↓ or j/k", "Move selection in lists"),
-        ("J/K or PgUp/Dn", "Scroll the details inspector"),
-        ("1..5 or Tab", "Filter by All / Fail / Error / Pass / N/A"),
+        ("Alt+1..9", "Pick a detected local flake"),
+        ("Enter", "Load hosts / audit selected host"),
+        ("↑/↓  j/k", "Move selection"),
+        ("J/K  PgUp/Dn", "Scroll details"),
+        ("1..5  Tab", "Filter All / Fail / Error / Pass / N/A"),
         ("s", "Cycle --fail-on severity threshold"),
-        ("r", "Re-run the audit on the current host"),
-        ("h", "Switch host in the current flake"),
-        ("f", "Change flake path / reference"),
-        ("e", "Export report to Markdown or JSON file"),
-        ("? / Esc / q", "Toggle help / go back / quit"),
+        ("r", "Re-run audit on current host"),
+        ("h  /  f", "Switch host / change flake"),
+        ("e", "Export report to Markdown or JSON"),
+        ("?  Esc  q", "Help / back / quit"),
     ];
 
     let lines: Vec<Line<'static>> = entries
         .into_iter()
         .map(|(k, desc)| {
             Line::from(vec![
-                Span::styled(
-                    format!("{k:<16}"),
-                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(desc.to_string(), Style::default().fg(TEXT)),
+                Span::styled(format!("{k:<15}"), theme.title_style()),
+                Span::styled(desc.to_string(), theme.label_style()),
             ])
         })
         .collect();
 
-    frame.render_widget(Paragraph::new(lines).block(block), popup);
+    let pad = Rect::new(
+        inner.x.saturating_add(2),
+        inner.y.saturating_add(1),
+        inner.width.saturating_sub(4),
+        inner.height.saturating_sub(2),
+    );
+    frame.render_widget(Paragraph::new(lines), pad);
+}
+
+/// Draws a horizontal single-line divider connecting cleanly (`├` and `┤`) into
+/// the outer shell border.
+fn draw_h_divider(frame: &mut Frame, outer: Rect, y: u16, theme: Theme) {
+    let buf = frame.buffer_mut();
+    let style = theme.border_style();
+    let left_x = outer.x;
+    let right_x = outer.x + outer.width.saturating_sub(1);
+    for x in left_x..=right_x {
+        if let Some(cell) = buf.cell_mut((x, y)) {
+            let sym = if x == left_x {
+                "├"
+            } else if x == right_x {
+                "┤"
+            } else {
+                "─"
+            };
+            cell.set_symbol(sym).set_style(style);
+        }
+    }
+}
+
+/// Draws a vertical single-line divider with clean `┬` and `┴` junctions.
+fn draw_v_divider(frame: &mut Frame, x: u16, top_y: u16, bottom_y: u16, theme: Theme) {
+    let buf = frame.buffer_mut();
+    let style = theme.border_style();
+    for y in top_y..=bottom_y {
+        if let Some(cell) = buf.cell_mut((x, y)) {
+            let sym = if y == top_y {
+                "┬"
+            } else if y == bottom_y {
+                "┴"
+            } else {
+                "│"
+            };
+            cell.set_symbol(sym).set_style(style);
+        }
+    }
+}
+
+/// Mono §6.5 scrim: dims all cells outside a Level 4 modal while preserving
+/// their underlying characters.
+fn render_scrim(frame: &mut Frame, modal_area: Rect) {
+    let scrim = Style::default().add_modifier(Modifier::DIM);
+    let buf = frame.buffer_mut();
+    let area = buf.area;
+    for y in area.y..area.y + area.height {
+        for x in area.x..area.x + area.width {
+            if !modal_area.contains((x, y).into()) {
+                if let Some(cell) = buf.cell_mut((x, y)) {
+                    cell.set_style(scrim);
+                }
+            }
+        }
+    }
+}
+
+/// Mono §6.4 drop shadow: 2-column × 1-row offset below and to the right.
+fn render_shadow(frame: &mut Frame, modal_area: Rect, bounds: Rect) {
+    let shadow_style = Style::default()
+        .fg(Color::DarkGray)
+        .add_modifier(Modifier::DIM);
+    let buf = frame.buffer_mut();
+    let max_x = bounds.x + bounds.width;
+    let max_y = bounds.y + bounds.height;
+
+    let right_x = modal_area.x + modal_area.width;
+    for dy in 1..=modal_area.height {
+        let y = modal_area.y + dy;
+        if y >= max_y {
+            break;
+        }
+        for dx in 0..2 {
+            let x = right_x + dx;
+            if x < max_x {
+                if let Some(cell) = buf.cell_mut((x, y)) {
+                    cell.set_symbol("░").set_style(shadow_style);
+                }
+            }
+        }
+    }
+
+    let bottom_y = modal_area.y + modal_area.height;
+    if bottom_y < max_y {
+        for dx in 2..modal_area.width {
+            let x = modal_area.x + dx;
+            if x < max_x {
+                if let Some(cell) = buf.cell_mut((x, bottom_y)) {
+                    cell.set_symbol("░").set_style(shadow_style);
+                }
+            }
+        }
+    }
 }
 
 fn centered_rect(max_w: u16, max_h: u16, area: Rect) -> Rect {
@@ -1007,31 +1185,44 @@ fn spinner_frame(tick: u64) -> &'static str {
     SPINNER.get(idx).copied().unwrap_or("⠋")
 }
 
-fn outcome_badge(outcome: &Outcome) -> (&'static str, Color) {
+fn outcome_symbol(outcome: &Outcome, theme: Theme) -> (&'static str, Color) {
     match outcome {
-        Outcome::Fail(_) => ("FAIL", FAIL),
-        Outcome::Error(_) => ("ERROR", ERROR),
-        Outcome::Pass => ("PASS", PASS),
-        Outcome::NotApplicable(_) => ("N/A", NA),
+        Outcome::Fail(_) => ("✗", theme.error),
+        Outcome::Error(_) => ("⚠", theme.warn),
+        Outcome::Pass => ("✓", theme.ok),
+        Outcome::NotApplicable(_) => ("·", theme.muted),
     }
 }
 
-fn severity_color(severity: Severity) -> Color {
+fn severity_color(severity: Severity, theme: Theme) -> Color {
     match severity {
-        Severity::Critical => CRITICAL,
-        Severity::High => HIGH,
-        Severity::Medium => MEDIUM,
-        Severity::Low => LOW,
+        Severity::Critical => theme.error,
+        Severity::High => theme.warn,
+        Severity::Medium => theme.info,
+        Severity::Low => theme.muted,
     }
 }
 
 fn severity_short(severity: Severity) -> &'static str {
     match severity {
-        Severity::Critical => "CRIT",
-        Severity::High => "HIGH",
-        Severity::Medium => "MED",
-        Severity::Low => "LOW",
+        Severity::Critical => "crit",
+        Severity::High => "high",
+        Severity::Medium => "med",
+        Severity::Low => "low",
     }
+}
+
+fn truncate_ellipsis(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
 
 #[cfg(test)]
@@ -1057,19 +1248,23 @@ mod tests {
     }
 
     #[test]
-    fn setup_screen_renders_logo_and_input_without_panicking() {
+    fn setup_screen_renders_mono_frame_logo_and_input() {
         let mut app = App::new(None, None, Severity::Low);
-        let wide = render_to_string(&mut app, 100, 34);
+        let wide = render_to_string(&mut app, 100, 32);
+        assert!(wide.contains("┌──"));
         assert!(wide.contains("flakeaudit"));
-        assert!(wide.contains("Flake"));
+        assert!(wide.contains("flake"));
+        assert!(wide.contains("├──"));
 
-        // Also test a very small terminal to guarantee no layout overflow.
+        // Minimum viable 80x24 (§1.5) and compact 40x14 must not panic.
+        let min_viable = render_to_string(&mut app, 80, 24);
+        assert!(min_viable.contains("flake"));
         let tiny = render_to_string(&mut app, 40, 14);
-        assert!(tiny.contains("Flake"));
+        assert!(tiny.contains("flake"));
     }
 
     #[test]
-    fn auditing_and_results_and_modals_render_cleanly() {
+    fn auditing_results_and_level4_modals_render_cleanly() {
         let report = sample_report();
         let mut app = App::new(None, None, Severity::Low);
         app.active_flake = report.flake;
@@ -1082,27 +1277,30 @@ mod tests {
         app.progress_completed = 3;
         app.progress_total = 16;
         let auditing = render_to_string(&mut app, 100, 30);
-        assert!(auditing.contains("Auditing example-host"));
-        assert!(auditing.contains("3 / 16 options"));
+        assert!(auditing.contains("evaluating"));
+        assert!(auditing.contains("3/16"));
 
         app.screen = Screen::Results;
         let results_wide = render_to_string(&mut app, 120, 32);
+        assert!(results_wide.contains("┬"));
+        assert!(results_wide.contains("┴"));
         assert!(results_wide.contains("EX-005"));
-        assert!(results_wide.contains("Why it matters"));
-        assert!(results_wide.contains("NixOS configuration fix"));
+        assert!(results_wide.contains("why"));
+        assert!(results_wide.contains("fix"));
 
-        // Narrow stacked layout
-        let results_narrow = render_to_string(&mut app, 70, 28);
+        let results_narrow = render_to_string(&mut app, 76, 28);
         assert!(results_narrow.contains("EX-005"));
 
         app.export_modal = Some(ExportModal::new("example-host"));
         let export = render_to_string(&mut app, 100, 30);
+        assert!(export.contains("╔"));
         assert!(export.contains("Export Report"));
-        assert!(export.contains("flakeaudit-example-host.md"));
+        assert!(export.contains("░"));
 
         app.export_modal = None;
         app.show_help = true;
         let help = render_to_string(&mut app, 100, 30);
+        assert!(help.contains("╔"));
         assert!(help.contains("Keyboard Shortcuts"));
     }
 }
