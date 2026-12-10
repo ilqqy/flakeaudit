@@ -215,11 +215,17 @@ fn draw_setup(frame: &mut Frame, app: &mut App, area: Rect) {
         ),
         Span::raw(" "),
     ]);
+    let input_right_title = Line::from(vec![
+        Span::raw(" "),
+        Span::styled("read-only · 16 checks", Style::default().fg(theme.muted)),
+        Span::styled(" ─", input_border_style),
+    ]);
     let input_block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
         .border_style(input_border_style)
-        .title_top(input_title);
+        .title_top(input_title)
+        .title_top(input_right_title.alignment(Alignment::Right));
     let inner = input_block.inner(rows[2]);
     frame.render_widget(input_block, rows[2]);
 
