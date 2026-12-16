@@ -3,7 +3,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/logo.png">
   <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.png">
-  <img alt="flakeaudit — rapier piercing a NixOS hexagon" src="assets/logo.png" width="580">
+  <img alt="flakeaudit" src="assets/logo.png" width="560">
 </picture>
 
 # flakeaudit
@@ -11,72 +11,42 @@
 **Read-only security audit for evaluated NixOS flake configurations.**
 
 [![CI](https://github.com/ilqqy/flakeaudit/actions/workflows/ci.yml/badge.svg)](https://github.com/ilqqy/flakeaudit/actions/workflows/ci.yml)
-[![Rules](https://img.shields.io/badge/rules-29%20checks-5277C3?style=flat-square)](https://github.com/ilqqy/flakeaudit#rule-catalog)
+[![Rules](https://img.shields.io/badge/rules-29%20checks-5277C3?style=flat-square)](#rules)
 [![Rust](https://img.shields.io/badge/rust-forbid%28unsafe__code%29-1E293B?style=flat-square&logo=rust&logoColor=white)](Cargo.toml)
 [![Nix Flake](https://img.shields.io/badge/nix-flake%20ready-5277C3?style=flat-square&logo=nixos&logoColor=white)](flake.nix)
 [![License: MIT](https://img.shields.io/badge/license-MIT-1E293B?style=flat-square)](LICENSE)
 
-[Quick Start](#quick-start) · [Interactive TUI](#interactive-tui) · [CLI & Formats](#cli-usage) · [CI & Flake Checks](#ci--nix-flake-check) · [Rule Catalog](#rule-catalog) · [Threat Model](#threat-model)
+[Quick Start](#quick-start) · [Usage](#usage) · [CI & Flake Checks](#ci--nix-flake-check) · [Rules](#rules) · [Security](#security)
 
 </div>
 
 ---
 
-`flakeaudit` evaluates your NixOS `nixosConfigurations` with `nix eval --json` and checks **29 security hardening rules** before a host is ever deployed. It never regex-parses `.nix` source files, never mutates `flake.lock`, and never touches a live machine.
+`flakeaudit` evaluates your NixOS `nixosConfigurations` in **1–2 batched `nix eval --json` rounds** and checks them against **29 hardening rules** before you deploy. It never regex-parses `.nix` files, never touches `flake.lock`, and never connects to live hosts.
 
-> [!NOTE]
-> `flakeaudit` audits **NixOS security configuration** and is unrelated to the `nix-audit` crate (which audits flake efficiency).
-
-### Why `flakeaudit`?
-
-| Capability | What it gives you |
-| :--- | :--- |
-| **Evaluated truth, not grep** | Queries the real merged NixOS module evaluation in **1–2 batched `nix eval` rounds** with per-option `builtins.tryEval` isolation. |
-| **Strictly read-only & fail-closed** | Always passes `--no-write-lock-file` and `--option accept-flake-config false`. Any unreadable option is an `ERROR` (exit `3`), never a silent `PASS`. |
-| **Secret-safe `/nix/store` leak checks** | Catches plaintext user passwords (`USERS-002`) and secret-like `environment.variables` (`SECRET-001`) using boolean/key-only Nix projections — secret values never leave Nix. |
-| **Interactive TUI + CI-first CLI** | Full terminal UI with a severity-weighted **Security Score (`A+`–`F`)**, live search, clipboard fix copy, multi-host overview, and 5 output formats (`terminal`, `json`, `markdown`, `nix`, `sarif`). |
-| **Hermetic `nix flake check`** | Exported `flakeaudit.lib.mkAuditCheck` runs directly inside `nix flake check` with zero network or daemon access inside the derivation. |
+- **Interactive TUI & CI-ready CLI** — Ratatui interface with a severity-weighted Security Score (`A+`–`F`), live search, one-key fix copy, multi-host overview, and 5 export formats (`terminal`, `json`, `markdown`, `nix`, `sarif`).
+- **Fail-closed & secret-safe** — unreadable options report `ERROR` (exit `3`), never `PASS`; plaintext passwords and env secrets are checked via boolean/key-only Nix projections so secret values never leave Nix.
+- **Hermetic `nix flake check`** — drop `flakeaudit.lib.mkAuditCheck` into `checks.<system>` to gate hosts inside the Nix sandbox.
 
 ---
 
 ## Quick Start
 
-`flakeaudit` requires Nix with flakes (it passes `--extra-experimental-features "nix-command flakes"` automatically, so you do not need to edit `nix.conf`).
+Requires Nix with flakes (experimental flags are passed automatically — no `nix.conf` changes needed).
 
 ```sh
-# Run directly without cloning — opens the interactive TUI
+# Launch the interactive TUI without cloning
 nix run github:ilqqy/flakeaudit
 
-# Audit a single host in CLI mode
+# Audit a single host
 nix run github:ilqqy/flakeaudit -- --flake /etc/nixos --host web01
 
-# Audit every host in a flake at once
+# Audit every host in a flake
 nix run github:ilqqy/flakeaudit -- --flake /etc/nixos --all-hosts
 
-# Generate a ready-to-review NixOS hardening module for all failed checks
+# Generate a ready-to-review NixOS hardening module for failed checks
 nix run github:ilqqy/flakeaudit -- --flake /etc/nixos --host web01 --format nix > hardening.nix
 ```
-
-<details>
-<summary><strong>Other installation methods</strong> (Nix profile, local build, Cargo)</summary>
-
-```sh
-# Install into your Nix profile
-nix profile install github:ilqqy/flakeaudit
-
-# Build from a local checkout with Nix
-nix build
-
-# Or build with Cargo inside the pinned dev shell
-nix develop -c cargo build --release
-# Binary: target/release/flakeaudit
-```
-
-</details>
-
-### Sample Output
-
-Failures are sorted first, highest severity first — followed by `ERROR` (unchecked), `PASS`, and `N/A`:
 
 ```text
 flakeaudit report for host web01 (flake .)
@@ -86,20 +56,23 @@ FAIL   critical  SSH-001     Root cannot log in over SSH with a password
        fix: services.openssh.settings.PermitRootLogin = "no";
 FAIL   high      FW-002      No risky TCP service ports are open on all interfaces
        allowedTCPPorts opens risky ports on all interfaces: 5432 (PostgreSQL)
-       fix: # Remove the port from networking.firewall.allowedTCPPorts and open it
-            # only on the interface that needs it, for example a VPN:
-            networking.firewall.interfaces."wg0".allowedTCPPorts = [ 5432 ];
-FAIL   medium    SSH-003     SSH does not offer keyboard-interactive login
-       KbdInteractiveAuthentication is true
-       fix: services.openssh.settings.KbdInteractiveAuthentication = false;
+       fix: networking.firewall.interfaces."wg0".allowedTCPPorts = [ 5432 ];
 ...
 PASS   medium    AUDIT-001   The audit daemon is enabled
 
-29 rules: 3 failed, 0 could not be checked, 26 passed, 0 not applicable
+29 rules: 2 failed, 0 could not be checked, 27 passed, 0 not applicable
 ```
 
 <details>
-<summary><strong>Preview: generated Nix hardening module (<code>--format nix</code>)</strong></summary>
+<summary>Other installation methods &amp; generated <code>--format nix</code> preview</summary>
+
+```sh
+nix profile install github:ilqqy/flakeaudit    # install into Nix profile
+nix build                                      # build from local checkout
+nix develop -c cargo build --release           # build with Cargo (target/release/flakeaudit)
+```
+
+Example `--format nix` output:
 
 ```nix
 # Generated by flakeaudit for host web01 (flake .)
@@ -109,10 +82,6 @@ PASS   medium    AUDIT-001   The audit daemon is enabled
   # [critical] SSH-001: Root cannot log in over SSH with a password
   # Found: PermitRootLogin is "yes"
   services.openssh.settings.PermitRootLogin = "no";
-
-  # [medium] SSH-003: SSH does not offer keyboard-interactive login
-  # Found: KbdInteractiveAuthentication is true
-  services.openssh.settings.KbdInteractiveAuthentication = false;
 }
 ```
 
@@ -120,135 +89,79 @@ PASS   medium    AUDIT-001   The audit daemon is enabled
 
 ---
 
-## Interactive TUI
+## Usage
 
-Run `flakeaudit` (or `nix run github:ilqqy/flakeaudit`) in an interactive terminal without `--host` to launch the Ratatui interface:
-
-- **Zero-friction flake selection** — type, paste, or drag-and-drop a flake directory, `flake.nix`, or flake ref (including `flake#host`). Local flakes (`.`, `/etc/nixos`, `~/nixos`, etc.) are auto-detected for instant `Alt+1..9` selection.
-- **Severity-weighted Security Score** — displays a `0–100%` score and `A+`–`F` grade across all applicable checks.
-- **Multi-host overview** — press `a` to audit every host in the flake and compare scores side by side.
-- **Instant remediation** — press `y` to copy a rule's NixOS fix snippet straight to your clipboard, or `e` to export a Markdown, JSON, `hardening.nix`, or SARIF report.
-
-| Shortcut | Action |
-| :--- | :--- |
-| `Drop` / `Paste` | Drop a folder or `flake.nix` directly into the terminal |
-| `Alt+1..9` | Select an auto-detected local flake |
-| `Enter` | Load hosts / audit the selected host |
-| `a` | Audit every host in the flake |
-| `↑`/`↓` or `j`/`k` | Move rule selection |
-| `J`/`K` or `PgUp`/`PgDn` | Scroll rule details & rationale |
-| `/` | Live-search rules, IDs, and NixOS option paths |
-| `1..5` / `Tab` | Filter `All` / `Fail` / `Error` / `Pass` / `N/A` |
-| `y` | Copy NixOS fix snippet to clipboard |
-| `p` / `s` | Toggle `server`/`desktop` profile / cycle `--fail-on` threshold |
-| `r` | Re-run audit on the current host |
-| `h` / `f` | Switch host / change flake |
-| `e` | Export report (`Markdown`, `JSON`, `hardening.nix`, or `SARIF`) |
-| `?` / `Esc` / `q` | Help overlay / go back / quit |
-
----
-
-## CLI Usage
-
-```sh
-flakeaudit [--flake <FLAKE>] [--host <HOST> | --all-hosts] \
-           [--format <FORMAT>] [--fail-on <SEVERITY>] \
-           [--profile <PROFILE>] [--ignore <RULE_ID,...>] [--tui]
-```
-
-> [!TIP]
-> Reports are written to **stdout**; progress lines and host lists go to **stderr**, so piping `--format json` or `--format sarif` into files or tools stays clean.
-
-### Flags
+Run `flakeaudit` with no arguments in a terminal to open the **interactive TUI** (auto-detects local flakes, supports drag-and-drop / `flake#host`, live search, fix clipboard copy, multi-host overview, and export). In scripts or CI, pass `--host` or `--all-hosts`:
 
 | Flag | Default | Description |
 | :--- | :--- | :--- |
-| `--flake <FLAKE>` | `.` | Local path (`.`, `/etc/nixos`) or flake ref (`github:owner/repo`). Must not be empty, start with `-`, contain `#`, whitespace, or control chars. |
-| `--host <HOST>` | *(interactive)* | Host name under `nixosConfigurations` (letters, digits, `-`, `_`). Omit to launch the TUI (or list hosts when non-interactive). |
-| `--all-hosts` | `false` | Audit every host under `nixosConfigurations` in one run and exit with the worst status. |
-| `--format <FORMAT>` | `terminal` | Output format: `terminal`, `json`, `markdown`, `nix`, or `sarif`. |
-| `--fail-on <SEVERITY>` | `low` | Minimum severity that causes a nonzero exit: `low`, `medium`, `high`, or `critical`. |
-| `--profile <PROFILE>` | `server` | Built-in rule profile: `server` (all 29 rules) or `desktop` (24 rules). |
-| `--ignore <RULE_ID>` | *(none)* | Comma-separated or repeatable rule IDs to skip (case-insensitive, e.g. `--ignore FW-003,NIX-001`). |
-| `--tui` | `false` | Force the interactive terminal UI (requires a TTY). |
+| `--flake <FLAKE>` | `.` | Local path (`.`, `/etc/nixos`) or flake ref (`github:owner/repo`). |
+| `--host <HOST>` | *(TUI)* | Host under `nixosConfigurations` (omit for TUI, or host list when piped). |
+| `--all-hosts` | `false` | Audit every host in one run and exit with the worst status. |
+| `--format <FMT>` | `terminal` | `terminal`, `json`, `markdown`, `nix` (hardening module), or `sarif` (2.1.0). |
+| `--fail-on <SEV>` | `low` | Minimum failing severity for nonzero exit: `low`, `medium`, `high`, `critical`. |
+| `--profile <PROF>` | `server` | `server` (all 29 rules) or `desktop` (skips `FW-003`, `USERS-001`, `KERNEL-003`, `SEC-001`, `AUDIT-001`). |
+| `--ignore <IDS>` | *(none)* | Comma-separated or repeatable rule IDs to skip (e.g. `--ignore FW-003,NIX-001`). |
+| `--tui` | `false` | Force the interactive terminal UI. |
 
-### Output Formats
+Reports write to **stdout**; progress and host lists go to **stderr**.
+**Exit codes:** `0` clean · `1` rule failed · `2` usage/setup error · `3` rule could not be checked.
 
-| Format | Best for | Example |
-| :--- | :--- | :--- |
-| `terminal` | Local runs & CI logs | `flakeaudit --host web01` |
-| `json` | Automation, `jq`, custom gates | `flakeaudit --host web01 --format json > report.json` |
-| `markdown` | Pull request comments & docs | `flakeaudit --all-hosts --format markdown > report.md` |
-| `nix` | Ready-to-review NixOS hardening module | `flakeaudit --host web01 --format nix > hardening.nix` |
-| `sarif` | GitHub Code Scanning (SARIF 2.1.0) | `flakeaudit --all-hosts --format sarif > results.sarif` |
+### Configuration (`.flakeaudit.toml`)
 
-### Profiles & `.flakeaudit.toml`
-
-Place a `.flakeaudit.toml` in your flake directory (or current working directory) to share defaults across CLI and TUI runs:
+Drop a `.flakeaudit.toml` in your flake directory (CLI flags override it; `--ignore` merges):
 
 ```toml
-# "server" runs all 29 rules; "desktop" skips server-only checks
-# (FW-003, USERS-001, KERNEL-003, SEC-001, AUDIT-001).
 profile = "desktop"
 fail_on = "high"
-ignore = [
-  "NIX-001",
-  "CONT-001",
-]
+ignore = ["NIX-001", "CONT-001"]
 ```
 
-CLI flags always override `.flakeaudit.toml`; `--ignore` merges with the file's `ignore` list.
+<details>
+<summary>Interactive TUI keyboard shortcuts (also shown in-app via <code>?</code>)</summary>
 
-### Security Score & Exit Codes
+| Key | Action |
+| :--- | :--- |
+| `Drop` / `Paste` | Load a dropped folder, `flake.nix`, or `flake#host` |
+| `Alt+1..9` | Pick an auto-detected local flake |
+| `Enter` / `a` | Audit selected host / audit all hosts |
+| `↑`/`↓` (`j`/`k`) · `J`/`K` | Select rule · scroll details |
+| `/` · `1..5` (`Tab`) | Live search · filter `All`/`Fail`/`Error`/`Pass`/`N/A` |
+| `y` · `e` | Copy NixOS fix to clipboard · export (`md`/`json`/`nix`/`sarif`) |
+| `p` · `s` · `r` | Toggle profile · cycle `--fail-on` · re-run audit |
+| `h` · `f` · `?` · `q` | Switch host · change flake · help · quit |
 
-The **Security Score (`0–100%`, grade `A+`–`F`)** weights applicable checks by severity (`critical = 4`, `high = 3`, `medium = 2`, `low = 1`). `N/A` checks are excluded, `ERROR` counts against the score (fail-closed), and any `critical` failure caps the letter grade at **`C`**.
-
-| Exit Code | Meaning |
-| :---: | :--- |
-| **`0`** | Clean — no rule at or above `--fail-on` failed or errored. |
-| **`1`** | Findings — at least one rule at or above `--fail-on` **failed**. |
-| **`2`** | Usage / setup error — invalid arguments, `nix` missing, unknown host, or non-interactive host listing. |
-| **`3`** | Unchecked — nothing failed, but a rule at or above `--fail-on` **could not be evaluated**. |
+</details>
 
 ---
 
 ## CI & `nix flake check`
 
-### Hermetic Nix Flake Check (`lib.mkAuditCheck`)
-
-Wire `flakeaudit` directly into `checks.<system>` so `nix flake check` gates your hosts hermetically inside the Nix sandbox — with safe projections keeping plaintext secrets out of `/nix/store`:
+Add `lib.mkAuditCheck` to `checks.<system>` to audit your host hermetically inside `nix flake check`:
 
 ```nix
 {
-  inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    flakeaudit.url = "github:ilqqy/flakeaudit";
-  };
+  inputs.flakeaudit.url = "github:ilqqy/flakeaudit";
 
   outputs = { self, nixpkgs, flakeaudit, ... }: {
     checks.x86_64-linux.security-audit = flakeaudit.lib.mkAuditCheck {
       pkgs = nixpkgs.legacyPackages.x86_64-linux;
       host = "web01";
       nixosConfiguration = self.nixosConfigurations.web01;
-      profile = "server";   # "server" or "desktop"
-      failOn = "high";      # "low" | "medium" | "high" | "critical"
+      profile = "server"; # or "desktop"
+      failOn = "high";
       ignore = [ "NIX-001" ];
     };
   };
 }
 ```
 
-### GitHub Actions + Code Scanning (SARIF 2.1.0)
-
-Upload findings straight to the GitHub **Security → Code scanning** tab on every pull request:
+<details>
+<summary>GitHub Actions workflow with Code Scanning (SARIF 2.1.0)</summary>
 
 ```yaml
 name: NixOS Security Audit
-
-on:
-  pull_request:
-  push:
-    branches: [main]
+on: [pull_request]
 
 jobs:
   flakeaudit:
@@ -262,176 +175,104 @@ jobs:
       - uses: cachix/install-nix-action@v31
         with:
           extra_nix_config: experimental-features = nix-command flakes
-
-      - name: Run flakeaudit (SARIF)
-        id: audit
+      - id: audit
         continue-on-error: true
         run: |
           nix run github:ilqqy/flakeaudit -- \
             --flake . --all-hosts --fail-on high --format sarif > flakeaudit.sarif
-
-      - name: Upload SARIF to GitHub Code Scanning
-        if: always() && hashFiles('flakeaudit.sarif') != ''
+      - if: always() && hashFiles('flakeaudit.sarif') != ''
         uses: github/codeql-action/upload-sarif@v3
         with:
           sarif_file: flakeaudit.sarif
-
-      - name: Enforce threshold
-        if: steps.audit.outcome == 'failure'
+      - if: steps.audit.outcome == 'failure'
         run: exit 1
 ```
 
+</details>
+
 ---
 
-## Rule Catalog
+## Rules
 
-`flakeaudit` ships with **29 built-in rules**. Conditional rules marked *"when ... enabled"* evaluate to `N/A` if the parent service is off. Rules marked `†` are skipped under `--profile desktop`.
-
-Severity legend: 🔴 `critical` · 🟠 `high` · 🟡 `medium` · 🔵 `low`
-
-### SSH Hardening (5 rules)
-
-| ID | Severity | Check | NixOS Option *(when `services.openssh.enable`)* |
-| :--- | :--- | :--- | :--- |
-| `SSH-001` | 🔴 critical | Root cannot log in over SSH with a password (`PermitRootLogin != "yes"`). | `services.openssh.settings.PermitRootLogin` |
-| `SSH-002` | 🟠 high | SSH does not accept password authentication. | `services.openssh.settings.PasswordAuthentication` |
-| `SSH-003` | 🟡 medium | SSH does not offer keyboard-interactive login. | `services.openssh.settings.KbdInteractiveAuthentication` |
-| `SSH-004` | 🔵 low | SSH does not forward X11. | `services.openssh.settings.X11Forwarding` |
-| `SSH-005` | 🔵 low | Repeated failed logins are blocked (`fail2ban`). | `services.fail2ban.enable` |
-
-### Firewall & Exposed Ports (5 rules)
-
-| ID | Severity | Check | NixOS Option |
-| :--- | :--- | :--- | :--- |
-| `FW-001` | 🟠 high | The firewall is enabled. | `networking.firewall.enable` |
-| `FW-002` | 🟠 high | No risky TCP service ports are open on all interfaces. | `networking.firewall.allowedTCPPorts` *(if firewall on)* |
-| `FW-003` `†` | 🔵 low | The host does not answer ICMP ping. | `networking.firewall.allowPing` *(if firewall on)* |
-| `FW-004` | 🟠 high | No open TCP port range covers a risky service port. | `networking.firewall.allowedTCPPortRanges` *(if firewall on)* |
-| `FW-005` | 🟠 high | No risky UDP service ports are open on all interfaces. | `networking.firewall.allowedUDPPorts` *(if firewall on)* |
-
-### Privileges, Accounts, Secrets & Nix Daemon (10 rules)
-
-| ID | Severity | Check | NixOS Option |
-| :--- | :--- | :--- | :--- |
-| `SUDO-001` | 🟠 high | `sudo` requires wheel members to enter a password. | `security.sudo.wheelNeedsPassword` *(if sudo on)* |
-| `SUDO-002` | 🔵 low | Only wheel members can execute `sudo`. | `security.sudo.execWheelOnly` *(if sudo on)* |
-| `SUDO-003` | 🟠 high | `sudo` `extraRules` do not grant `NOPASSWD` to non-root users/groups. | `security.sudo.extraRules` *(if sudo on)* |
-| `USERS-001` `†` | 🔵 low | User accounts are managed declaratively (`mutableUsers = false`). | `users.mutableUsers` |
-| `USERS-002` | 🔴 critical | No plaintext `password` or `initialPassword` stored in `/nix/store`. | `users.users` *(boolean projection)* |
-| `SECRET-001` | 🟠 high | No secret-like keys (`*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_API_KEY`) in global env. | `environment.variables` *(key-only projection)* |
-| `AUTH-001` | 🟠 high | Graphical automatic login is disabled. | `services.displayManager.autoLogin.enable` |
-| `NIX-001` | 🟠 high | Only `"root"` is trusted by the Nix daemon. | `nix.settings.trusted-users` |
-| `NIX-002` | 🟠 high | No non-root users added via `extra-trusted-users`. | `nix.settings` |
-| `NIX-003` | 🟠 high | Nix build sandbox and store signature checks are enabled. | `nix.settings` |
-
-### Kernel Hardening, MAC, Containers & Auditing (9 rules)
-
-| ID | Severity | Check | NixOS Option |
-| :--- | :--- | :--- | :--- |
-| `KERNEL-001` | 🟡 medium | Kernel pointers hidden (`kernel.kptr_restrict` is `1` or `2`). | `boot.kernel.sysctl` |
-| `KERNEL-002` | 🔵 low | Kernel log readable only by root (`kernel.dmesg_restrict`). | `boot.kernel.sysctl` |
-| `KERNEL-003` `†` | 🔵 low | Running kernel cannot be replaced without a reboot. | `security.protectKernelImage` |
-| `KERNEL-004` | 🟡 medium | Unprivileged `ptrace` restricted (`kernel.yama.ptrace_scope >= 1`). | `boot.kernel.sysctl` |
-| `KERNEL-005` | 🟡 medium | Unprivileged eBPF disabled (`kernel.unprivileged_bpf_disabled` is `1` or `2`). | `boot.kernel.sysctl` |
-| `KERNEL-006` | 🔵 low | IPv4 reverse-path filtering enabled (`net.ipv4.conf.all.rp_filter`). | `boot.kernel.sysctl` |
-| `SEC-001` `†` | 🟡 medium | AppArmor mandatory access control is enabled. | `security.apparmor.enable` |
-| `CONT-001` | 🟡 medium | Rootful Docker daemon is not enabled (prefer rootless Docker / Podman). | `virtualisation.docker.enable` |
-| `AUDIT-001` `†` | 🟡 medium | The Linux audit daemon (`auditd`) is enabled. | `security.auditd.enable` |
+| Area | Rules | What's checked |
+| :--- | :---: | :--- |
+| **SSH** | 5 | Root password login, password & keyboard-interactive auth, X11 forwarding, `fail2ban` |
+| **Firewall** | 5 | Firewall enabled, 16 risky TCP ports, TCP port ranges, 7 risky UDP ports, ICMP ping |
+| **Accounts & Secrets** | 7 | `sudo` password/wheel/`extraRules` `NOPASSWD`, mutable users, plaintext `/nix/store` passwords, secret env vars, graphical auto-login |
+| **Nix Daemon** | 3 | `trusted-users`, `extra-trusted-users`, build sandbox & `require-sigs` |
+| **Kernel** | 6 | `kptr_restrict`, `dmesg_restrict`, `protectKernelImage`, `ptrace_scope`, unprivileged eBPF, IPv4 `rp_filter` |
+| **Services & Audit** | 3 | AppArmor MAC, rootful Docker daemon, `auditd` |
 
 <details>
-<summary><strong>Rule details & risky port lists</strong></summary>
+<summary>Browse all 29 rules &amp; checked NixOS options</summary>
 
-- **OpenSSH `null` handling (`SSH-001`–`SSH-004`):** When a setting is `null`, NixOS omits it from `sshd_config`, so OpenSSH's built-in default applies and the rule evaluates that default.
-- **Risky TCP ports (`FW-002`, `FW-004`):** 16 ports — `21` (FTP), `23` (Telnet), `111` (rpcbind), `135` (MS RPC), `139` (NetBIOS), `445` (SMB), `2049` (NFS), `2375` (Docker API), `3306` (MySQL), `3389` (RDP), `5432` (PostgreSQL), `5900` (VNC), `6379` (Redis), `9200` (Elasticsearch), `11211` (memcached), `27017` (MongoDB).
-- **Risky UDP ports (`FW-005`):** 7 ports — `69` (TFTP), `111` (rpcbind), `137`/`138` (NetBIOS), `161` (SNMP), `1900` (SSDP/UPnP), `11211` (memcached).
-- **Nix daemon trust (`NIX-001`, `NIX-002`):** Fails on any entry other than `"root"`, including group entries such as `"@wheel"`.
-- **Zero-leak projections (`USERS-002`, `SECRET-001`):** Nix reduces `users.users` to `{ hasPassword, hasInitialPassword }` booleans and `environment.variables` to `{ key = nonEmptyBool }` before serialization, so actual secret strings are never printed, cached, or written into `/nix/store`.
+Severity: 🔴 `critical` · 🟠 `high` · 🟡 `medium` · 🔵 `low` · `†` skipped under `--profile desktop`
+
+| ID | Severity | Check | Option |
+| :--- | :--- | :--- | :--- |
+| `SSH-001` | 🔴 critical | Root cannot log in over SSH with a password | `services.openssh.settings.PermitRootLogin` |
+| `SSH-002` | 🟠 high | SSH does not accept passwords | `services.openssh.settings.PasswordAuthentication` |
+| `SSH-003` | 🟡 medium | SSH does not offer keyboard-interactive login | `services.openssh.settings.KbdInteractiveAuthentication` |
+| `SSH-004` | 🔵 low | SSH does not forward X11 | `services.openssh.settings.X11Forwarding` |
+| `SSH-005` | 🔵 low | Repeated failed logins blocked (`fail2ban`) | `services.fail2ban.enable` |
+| `FW-001` | 🟠 high | Firewall is enabled | `networking.firewall.enable` |
+| `FW-002` | 🟠 high | No risky TCP ports open on all interfaces | `networking.firewall.allowedTCPPorts` |
+| `FW-003` `†` | 🔵 low | Host does not answer ICMP ping | `networking.firewall.allowPing` |
+| `FW-004` | 🟠 high | No TCP port range covers a risky service port | `networking.firewall.allowedTCPPortRanges` |
+| `FW-005` | 🟠 high | No risky UDP ports open on all interfaces | `networking.firewall.allowedUDPPorts` |
+| `SUDO-001` | 🟠 high | `sudo` asks wheel members for a password | `security.sudo.wheelNeedsPassword` |
+| `SUDO-002` | 🔵 low | Only wheel members can execute `sudo` | `security.sudo.execWheelOnly` |
+| `SUDO-003` | 🟠 high | `sudo` `extraRules` do not grant `NOPASSWD` | `security.sudo.extraRules` |
+| `USERS-001` `†` | 🔵 low | Accounts managed declaratively (`mutableUsers = false`) | `users.mutableUsers` |
+| `USERS-002` | 🔴 critical | No plaintext `password`/`initialPassword` in `/nix/store` | `users.users` *(boolean projection)* |
+| `SECRET-001` | 🟠 high | No `*_TOKEN`/`*_SECRET`/`*_PASSWORD`/`*_API_KEY` in global env | `environment.variables` *(key-only projection)* |
+| `AUTH-001` | 🟠 high | Graphical automatic login is disabled | `services.displayManager.autoLogin.enable` |
+| `NIX-001` | 🟠 high | Only `"root"` is trusted by the Nix daemon | `nix.settings.trusted-users` |
+| `NIX-002` | 🟠 high | No non-root users in `extra-trusted-users` | `nix.settings` |
+| `NIX-003` | 🟠 high | Build sandbox and `require-sigs` are enabled | `nix.settings` |
+| `KERNEL-001` | 🟡 medium | Kernel addresses hidden (`kptr_restrict` = 1 or 2) | `boot.kernel.sysctl` |
+| `KERNEL-002` | 🔵 low | Kernel log readable only by root (`dmesg_restrict`) | `boot.kernel.sysctl` |
+| `KERNEL-003` `†` | 🔵 low | Running kernel cannot be replaced without reboot | `security.protectKernelImage` |
+| `KERNEL-004` | 🟡 medium | Unprivileged `ptrace` restricted (`ptrace_scope >= 1`) | `boot.kernel.sysctl` |
+| `KERNEL-005` | 🟡 medium | Unprivileged eBPF disabled (`unprivileged_bpf_disabled`) | `boot.kernel.sysctl` |
+| `KERNEL-006` | 🔵 low | IPv4 reverse-path filtering enabled (`rp_filter`) | `boot.kernel.sysctl` |
+| `SEC-001` `†` | 🟡 medium | AppArmor mandatory access control enabled | `security.apparmor.enable` |
+| `CONT-001` | 🟡 medium | Rootful Docker daemon is not enabled | `virtualisation.docker.enable` |
+| `AUDIT-001` `†` | 🟡 medium | Linux audit daemon (`auditd`) is enabled | `security.auditd.enable` |
+
+- **Risky TCP ports (`FW-002`, `FW-004`):** `21`, `23`, `111`, `135`, `139`, `445`, `2049`, `2375`, `3306`, `3389`, `5432`, `5900`, `6379`, `9200`, `11211`, `27017`.
+- **Risky UDP ports (`FW-005`):** `69`, `111`, `137`, `138`, `161`, `1900`, `11211`.
+- **Scoring:** Weights `critical = 4`, `high = 3`, `medium = 2`, `low = 1`. `N/A` is excluded, `ERROR` penalizes the score, and any `critical` failure caps the grade at `C`.
 
 </details>
 
 ---
 
-## Architecture
-
-```mermaid
-flowchart LR
-    A["Flake / .flakeaudit.toml"] --> B["Batched Loader (src/loader.rs)"]
-    B -->|"nix eval --json --apply (tryEval + safe projections)"| C["Pure Rule Engine (src/runner.rs + src/rules/)"]
-    C -->|"29 findings (zero I/O)"| D["Reporters (src/report/)"]
-    C --> E["Interactive TUI (src/tui/)"]
-    D --> F["Terminal / JSON / Markdown / Nix Module / SARIF 2.1.0"]
-```
-
-| Module | Responsibility |
-| :--- | :--- |
-| `src/loader.rs` | Validates flake ref, host name, and option paths; executes batched `nix eval --json` as an argument list (no shell) using absolute attribute paths (`#.nixosConfigurations.<host>.config`) and `builtins.tryEval` isolation. |
-| `src/rules/` | 29 pure data-driven rules across `ssh.rs`, `firewall.rs`, `accounts.rs`, `kernel.rs`, `services.rs`, and `audit.rs`. Check functions only inspect JSON values and perform zero I/O. |
-| `src/runner.rs` | Evaluates `applies_if` guards in Round 1, then batches only the remaining applicable options in Round 2. Unreadable options or panicking checks become `Outcome::Error`, never `Pass`. |
-| `src/config.rs` | Zero-dependency `.flakeaudit.toml` parser, `server`/`desktop` profiles, and case-insensitive `--ignore` filtering. |
-| `src/report/` | Pure `&Report -> String` renderers (`terminal.rs`, `json.rs`, `markdown.rs`, `nix_module.rs`, `sarif.rs`) plus severity-weighted scoring and control/bidi sanitization. |
-| `src/tui/` | Ratatui + Crossterm terminal UI with local flake discovery, live search, clipboard copy, multi-host view, and export modal. |
-| `src/cli.rs` | Clap CLI, `--eval-json` sandbox entrypoint for `lib.mkAuditCheck`, multi-host orchestration, and exit code selection. |
-
----
-
-## Threat Model
+## Security
 
 > [!CAUTION]
-> **Do not audit an untrusted flake.** Evaluating a flake executes its Nix code with your Nix privileges. `flakeaudit` evaluates purely (never passes `--impure`), but evaluation can still fetch inputs and perform import-from-derivation builds in the Nix sandbox. `flakeaudit` is an audit tool, not a sandbox for hostile code.
-
-**What `flakeaudit` actively defends against:**
-
-- **Argument & shell injection** — invokes `nix` directly via `Command` argument lists (never a shell), validates flake refs / host names / option paths up front, and terminates flags with `--`.
-- **Flake-smuggled Nix settings** — passes `--option accept-flake-config false` on every call so a flake's `nixConfig` (e.g. an attacker-controlled binary cache) is ignored regardless of `nix.conf`.
-- **Attribute-path shadowing** — uses absolute attribute paths (`#.nixosConfigurations.<host>...`) so a flake cannot redirect lookups via `packages.<system>.nixosConfigurations`.
-- **Report & terminal spoofing** — strips/escapes control characters, line separators (`U+2028`/`U+2029`), and Unicode bidirectional control characters (UAX #9) across terminal output, stderr, Markdown (plus HTML/Markdown escaping), and single-line `#` Nix comments in `--format nix`.
-- **False reassurance** — an unreadable or missing option is always `ERROR` (exit `3`), never `PASS`; one failing option never aborts the rest of the batch.
+> **Do not audit untrusted flakes.** Evaluating a flake runs its Nix code with your Nix privileges (inputs may be fetched and IFD builds executed). `flakeaudit` evaluates purely (no `--impure`), always sets `--no-write-lock-file` and `--option accept-flake-config false`, uses absolute attribute paths (`#.nixosConfigurations...`), invokes `nix` without a shell, and sanitizes control/bidi characters across all reports.
 
 <details>
-<summary><strong>Known limitations & scope boundaries</strong></summary>
+<summary>Known limitations &amp; scope</summary>
 
-- **Scope:** A clean report means these 29 evaluated configuration checks passed — not that the host is invulnerable. Package CVEs, runtime state, and arbitrary service-specific configs are out of scope.
-- **Alternative NixOS knobs:** Some rules inspect the primary option while secondary escape hatches can still override the effective runtime config:
-  - `NIX-001` / `NIX-002`: raw `trusted-users` lines appended through `nix.extraOptions`.
-  - `SUDO-001` / `SUDO-003`: free-form `NOPASSWD` directives in `security.sudo.extraConfig`, or `sudo-rs` / `doas` equivalents.
-  - `SSH-001`–`SSH-004`: `services.openssh.extraConfig` (including `Match` blocks) when the structured setting is `null`. Also note `PermitRootLogin = "prohibit-password"` (NixOS default) passes `SSH-001` (key-only root login is still allowed).
-  - `FW-002` / `FW-004` / `FW-005`: per-interface rules (`networking.firewall.interfaces.<if>.*`), UDP port ranges, or hand-written `iptables`/`nftables` rules.
-  - `KERNEL-003`: `boot.kernel.sysctl."kernel.kexec_load_disabled"` forced back to `0` (`protectKernelImage` sets it with `mkDefault`).
-  - `KERNEL-002`: passes when `kernel.dmesg_restrict` is unset because nixpkgs kernels restrict `dmesg` by default; custom kernels may differ.
-  - `AUDIT-001`: `security.audit.enable` explicitly forced to `false` while `auditd` is enabled.
-- **nixpkgs drift:** Option names, types, and defaults are verified against pinned `nixos-unstable`. If a future nixpkgs renames an option, it surfaces as `ERROR`, never `PASS`.
-- **Evaluation timeouts:** `nix eval` has no built-in per-call timeout; always run under a CI job timeout (the repository workflow uses 30 minutes).
-- **Host naming:** Host names containing characters outside `[A-Za-z0-9_-]` (such as `.`) are rejected by input validation.
-- **Markdown mentions/URLs:** URLs and `@mentions` inside option values are not neutralized in Markdown output.
-- **Panic recovery:** Turning a panicking rule check into `Outcome::Error` relies on Rust's default unwinding (not `panic = "abort"`).
+- **Coverage:** Passing these 29 checks does not guarantee a secure host; CVEs, runtime state, and arbitrary service configs are out of scope.
+- **Secondary overrides:** Free-form escape hatches like `nix.extraOptions`, `security.sudo.extraConfig` (plus `sudo-rs`/`doas`), `services.openssh.extraConfig`, per-interface firewall rules, and manual `iptables`/`nftables` rules are not parsed. `PermitRootLogin = "prohibit-password"` (key-only root login) passes `SSH-001`.
+- **Timeouts:** `nix eval` has no built-in timeout — always run under a CI job timeout.
+- **Host names:** Only `[A-Za-z0-9_-]` host names are accepted; Markdown reports do not neutralize URLs or `@mentions`.
 
 </details>
 
 ---
 
-## Development
-
-The crate enforces strict compiler-level safety lints in [Cargo.toml](Cargo.toml): `unsafe_code = "forbid"`, `clippy::unwrap_used = "deny"`, and `clippy::expect_used = "deny"`.
-
-Run the three CI gates inside the pinned Nix dev shell:
+## Development & License
 
 ```sh
 nix develop -c cargo fmt --check
 nix develop -c cargo clippy --all-targets -- -D warnings
 nix develop -c cargo test
-```
-
-Run the live-nixpkgs end-to-end test (requires network access; catches upstream NixOS option renames/removals):
-
-```sh
+# Live nixpkgs end-to-end test (needs network):
 nix develop -c cargo test --test cli -- --ignored
 ```
 
-- `tests/fixtures/` — synthetic evaluated host JSON fixtures and `fake-flake` (offline, zero-input flake for CLI integration tests).
-- `tests/snapshots/` — golden snapshots for terminal, JSON, and Markdown reporters.
-
----
-
-## License
-
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). *(Unrelated to the `nix-audit` crate, which checks flake efficiency.)*
