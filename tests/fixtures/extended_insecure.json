@@ -6,7 +6,11 @@
       { "from": 6000, "to": 6500 }
     ],
     "networking.firewall.allowedUDPPorts": [161, 11211],
+    "networking.firewall.allowedUDPPortRanges": [
+      { "from": 1, "to": 65535 }
+    ],
     "security.sudo.enable": true,
+    "security.sudo.wheelNeedsPassword": true,
     "security.sudo.extraRules": [
       {
         "users": ["alice"],
@@ -38,6 +42,7 @@
   "expected": {
     "FW-004": "fail",
     "FW-005": "fail",
+    "FW-006": "fail",
     "SUDO-003": "fail",
     "USERS-002": "fail",
     "SECRET-001": "fail",

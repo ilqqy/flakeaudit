@@ -1,0 +1,17 @@
+{
+  "description": "Synthetic host: a NOPASSWD rule names its group by numeric ID, which NixOS allows.",
+  "options": {
+    "security.sudo.enable": true,
+    "security.sudo.wheelNeedsPassword": true,
+    "security.sudo.extraRules": [
+      {
+        "users": [],
+        "groups": [1006],
+        "commands": [{ "command": "ALL", "options": ["NOPASSWD"] }]
+      }
+    ]
+  },
+  "expected": {
+    "SUDO-003": "fail"
+  }
+}

@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 use super::{check_bool, wrong_type};
-use crate::model::{Outcome, Rule, Severity};
+use crate::model::{Check, Outcome, Rule, Severity};
 
 const FIREWALL_ENABLED: &str = "networking.firewall.enable";
 
@@ -55,7 +55,7 @@ pub fn rules() -> Vec<Rule> {
                         so this usually means it was turned off on purpose."
                 .to_string(),
             fix: "networking.firewall.enable = true;".to_string(),
-            check: check_firewall_enabled,
+            check: Check::One(check_firewall_enabled),
         },
         Rule {
             id: "FW-002".to_string(),
@@ -71,9 +71,9 @@ pub fn rules() -> Vec<Rule> {
                 .to_string(),
             fix: "# Remove the port from networking.firewall.allowedTCPPorts and open it\n\
                   # only on the interface that needs it, for example a VPN:\n\
-                  networking.firewall.interfaces.\"wg0\".allowedTCPPorts = [ 5432 ];"
+                  # networking.firewall.interfaces.\"wg0\".allowedTCPPorts = [ <port> ];"
                 .to_string(),
-            check: check_risky_tcp_ports,
+            check: Check::One(check_risky_tcp_ports),
         },
         Rule {
             id: "FW-003".to_string(),
@@ -86,7 +86,7 @@ pub fn rules() -> Vec<Rule> {
                         and makes network troubleshooting harder, so this rule is low."
                 .to_string(),
             fix: "networking.firewall.allowPing = false;".to_string(),
-            check: check_allow_ping,
+            check: Check::One(check_allow_ping),
         },
         Rule {
             id: "FW-004".to_string(),
@@ -98,11 +98,11 @@ pub fn rules() -> Vec<Rule> {
                         `to` on all interfaces, often accidentally exposing databases, Redis, \
                         SMB, RDP, or Docker APIs that were never meant to be public."
                 .to_string(),
-            fix: "# Narrow allowedTCPPortRanges so it excludes risky service ports, or bind\n\
-                  # the range to a specific interface (such as a VPN):\n\
-                  networking.firewall.allowedTCPPortRanges = [ ];"
+            fix: "# Narrow networking.firewall.allowedTCPPortRanges so it excludes the risky\n\
+                  # ports, or open the range only on one interface, for example a VPN:\n\
+                  # networking.firewall.interfaces.\"wg0\".allowedTCPPortRanges = [ <range> ];"
                 .to_string(),
-            check: check_risky_tcp_port_ranges,
+            check: Check::One(check_risky_tcp_port_ranges),
         },
         Rule {
             id: "FW-005".to_string(),
@@ -114,11 +114,27 @@ pub fn rules() -> Vec<Rule> {
                         SSDP/UPnP, and memcached are common information-leak and reflection/\
                         amplification targets when exposed on all interfaces."
                 .to_string(),
-            fix: "# Remove risky ports from networking.firewall.allowedUDPPorts and open them\n\
-                  # only on trusted interfaces (for example a VPN or LAN):\n\
-                  networking.firewall.allowedUDPPorts = [ ];"
+            fix: "# Remove the port from networking.firewall.allowedUDPPorts and open it\n\
+                  # only on the interface that needs it, for example a VPN:\n\
+                  # networking.firewall.interfaces.\"wg0\".allowedUDPPorts = [ <port> ];"
                 .to_string(),
-            check: check_risky_udp_ports,
+            check: Check::One(check_risky_udp_ports),
+        },
+        Rule {
+            id: "FW-006".to_string(),
+            title: "No open UDP port range covers a risky service port".to_string(),
+            option_path: "networking.firewall.allowedUDPPortRanges".to_string(),
+            applies_if: Some(FIREWALL_ENABLED.to_string()),
+            severity: Severity::High,
+            rationale: "Entries in allowedUDPPortRanges open every port between `from` and `to` \
+                        on all interfaces. A wide range can expose the same unauthenticated \
+                        UDP services as FW-005 without naming them."
+                .to_string(),
+            fix: "# Narrow networking.firewall.allowedUDPPortRanges so it excludes the risky\n\
+                  # ports, or open the range only on one interface, for example a VPN:\n\
+                  # networking.firewall.interfaces.\"wg0\".allowedUDPPortRanges = [ <range> ];"
+                .to_string(),
+            check: Check::One(check_risky_udp_port_ranges),
         },
     ]
 }
@@ -127,124 +143,115 @@ fn check_firewall_enabled(value: &Value) -> Outcome {
     check_bool("networking.firewall.enable", value, true)
 }
 
-/// FW-002. `value` must be a JSON array of TCP port numbers (`0..=65535`).
-/// - Passes when no element is in `RISKY_TCP_PORTS`.
-/// - Fails when some are, listing each risky port once, in the order of
-///   `RISKY_TCP_PORTS`, as `port (service)` joined by `, `, for example
-///   `risky ports open: 3306 (MySQL), 6379 (Redis)`.
-/// - Not an array: `wrong_type("allowedTCPPorts", "a list of port numbers", value)`.
-/// - An element that is not a valid port number (`0..=65535`): an error naming that element.
+/// FW-002. Risky ports in `allowedTCPPorts`, see [`risky_ports`].
 fn check_risky_tcp_ports(value: &Value) -> Outcome {
-    let Some(elements) = value.as_array() else {
-        return wrong_type("allowedTCPPorts", "a list of port numbers", value);
-    };
-
-    let mut open_ports = Vec::new();
-    for element in elements {
-        match element.as_u64().and_then(|n| u16::try_from(n).ok()) {
-            Some(port) => open_ports.push(port),
-            None => {
-                return Outcome::Error(format!(
-                    "allowedTCPPorts contains a non-port value {element}"
-                ));
-            }
-        }
+    match risky_ports("allowedTCPPorts", value, RISKY_TCP_PORTS) {
+        Ok(found) => fail_if_any("risky ports open", &found),
+        Err(outcome) => outcome,
     }
+}
 
-    let mut found = Vec::new();
-    for (port, service) in RISKY_TCP_PORTS {
-        if open_ports.contains(port) {
-            found.push(format!("{port} ({service})"));
-        }
+/// FW-005. Risky ports in `allowedUDPPorts`, see [`risky_ports`].
+fn check_risky_udp_ports(value: &Value) -> Outcome {
+    match risky_ports("allowedUDPPorts", value, RISKY_UDP_PORTS) {
+        Ok(found) => fail_if_any("risky UDP ports open", &found),
+        Err(outcome) => outcome,
     }
+}
 
+/// FW-004. Risky ports inside `allowedTCPPortRanges`, see [`risky_in_ranges`].
+fn check_risky_tcp_port_ranges(value: &Value) -> Outcome {
+    match risky_in_ranges("allowedTCPPortRanges", value, RISKY_TCP_PORTS) {
+        Ok(found) => fail_if_any("TCP port ranges expose risky ports", &found),
+        Err(outcome) => outcome,
+    }
+}
+
+/// FW-006. Risky ports inside `allowedUDPPortRanges`, see [`risky_in_ranges`].
+fn check_risky_udp_port_ranges(value: &Value) -> Outcome {
+    match risky_in_ranges("allowedUDPPortRanges", value, RISKY_UDP_PORTS) {
+        Ok(found) => fail_if_any("UDP port ranges expose risky ports", &found),
+        Err(outcome) => outcome,
+    }
+}
+
+/// Fails with `<problem>: 3306 (MySQL), 6379 (Redis)` when `found` has entries.
+fn fail_if_any(problem: &str, found: &[String]) -> Outcome {
     if found.is_empty() {
         Outcome::Pass
     } else {
-        Outcome::Fail(format!("risky ports open: {}", found.join(", ")))
+        Outcome::Fail(format!("{problem}: {}", found.join(", ")))
     }
+}
+
+/// The entries of `risky` that are in the port list `value`, each once, as
+/// `port (service)`. `Err` holds the `Error` outcome for a value that is not a
+/// list of port numbers (`0..=65535`).
+fn risky_ports(name: &str, value: &Value, risky: &[(u16, &str)]) -> Result<Vec<String>, Outcome> {
+    let Some(elements) = value.as_array() else {
+        return Err(wrong_type(name, "a list of port numbers", value));
+    };
+    let mut open_ports = Vec::new();
+    for element in elements {
+        match port_number(Some(element)) {
+            Some(port) => open_ports.push(port),
+            None => {
+                return Err(Outcome::Error(format!(
+                    "{name} contains a non-port value {element}"
+                )));
+            }
+        }
+    }
+    Ok(describe(risky, |port| open_ports.contains(&port)))
+}
+
+/// Like [`risky_ports`], for a list of `{ from, to }` port ranges.
+fn risky_in_ranges(
+    name: &str,
+    value: &Value,
+    risky: &[(u16, &str)],
+) -> Result<Vec<String>, Outcome> {
+    let Some(elements) = value.as_array() else {
+        return Err(wrong_type(name, "a list of port ranges", value));
+    };
+    let mut ranges = Vec::new();
+    for element in elements {
+        if !element.is_object() {
+            return Err(Outcome::Error(format!(
+                "{name} contains a non-range value {element}"
+            )));
+        }
+        match (
+            port_number(element.get("from")),
+            port_number(element.get("to")),
+        ) {
+            (Some(from), Some(to)) if from <= to => ranges.push(from..=to),
+            _ => {
+                return Err(Outcome::Error(format!(
+                    "{name} contains an invalid range {element}"
+                )));
+            }
+        }
+    }
+    Ok(describe(risky, |port| {
+        ranges.iter().any(|range| range.contains(&port))
+    }))
+}
+
+fn port_number(value: Option<&Value>) -> Option<u16> {
+    value?.as_u64().and_then(|n| u16::try_from(n).ok())
+}
+
+fn describe(risky: &[(u16, &str)], is_open: impl Fn(u16) -> bool) -> Vec<String> {
+    risky
+        .iter()
+        .filter(|(port, _)| is_open(*port))
+        .map(|(port, service)| format!("{port} ({service})"))
+        .collect()
 }
 
 fn check_allow_ping(value: &Value) -> Outcome {
     check_bool("allowPing", value, false)
-}
-
-fn check_risky_tcp_port_ranges(value: &Value) -> Outcome {
-    let Some(elements) = value.as_array() else {
-        return wrong_type("allowedTCPPortRanges", "a list of port ranges", value);
-    };
-
-    let mut ranges = Vec::with_capacity(elements.len());
-    for element in elements {
-        let Some(obj) = element.as_object() else {
-            return Outcome::Error(format!(
-                "allowedTCPPortRanges contains a non-range value {element}"
-            ));
-        };
-        let from = obj
-            .get("from")
-            .and_then(Value::as_u64)
-            .and_then(|n| u16::try_from(n).ok());
-        let to = obj
-            .get("to")
-            .and_then(Value::as_u64)
-            .and_then(|n| u16::try_from(n).ok());
-        match (from, to) {
-            (Some(f), Some(t)) if f <= t => ranges.push((f, t)),
-            _ => {
-                return Outcome::Error(format!(
-                    "allowedTCPPortRanges contains an invalid range {element}"
-                ));
-            }
-        }
-    }
-
-    let mut found = Vec::new();
-    for (port, service) in RISKY_TCP_PORTS {
-        if ranges.iter().any(|&(f, t)| *port >= f && *port <= t) {
-            found.push(format!("{port} ({service})"));
-        }
-    }
-
-    if found.is_empty() {
-        Outcome::Pass
-    } else {
-        Outcome::Fail(format!(
-            "TCP port ranges expose risky ports: {}",
-            found.join(", ")
-        ))
-    }
-}
-
-fn check_risky_udp_ports(value: &Value) -> Outcome {
-    let Some(elements) = value.as_array() else {
-        return wrong_type("allowedUDPPorts", "a list of port numbers", value);
-    };
-
-    let mut open_ports = Vec::new();
-    for element in elements {
-        match element.as_u64().and_then(|n| u16::try_from(n).ok()) {
-            Some(port) => open_ports.push(port),
-            None => {
-                return Outcome::Error(format!(
-                    "allowedUDPPorts contains a non-port value {element}"
-                ));
-            }
-        }
-    }
-
-    let mut found = Vec::new();
-    for (port, service) in RISKY_UDP_PORTS {
-        if open_ports.contains(port) {
-            found.push(format!("{port} ({service})"));
-        }
-    }
-
-    if found.is_empty() {
-        Outcome::Pass
-    } else {
-        Outcome::Fail(format!("risky UDP ports open: {}", found.join(", ")))
-    }
 }
 
 #[cfg(test)]
@@ -393,5 +400,29 @@ mod tests {
             check_risky_udp_ports(&json!(["161"])),
             Outcome::Error(_)
         ));
+    }
+
+    #[test]
+    fn udp_port_ranges_that_cover_risky_ports_fail() {
+        assert_eq!(check_risky_udp_port_ranges(&json!([])), Outcome::Pass);
+        // KDE Connect's range is harmless.
+        assert_eq!(
+            check_risky_udp_port_ranges(&json!([{ "from": 1714, "to": 1764 }])),
+            Outcome::Pass
+        );
+        assert_eq!(
+            check_risky_udp_port_ranges(&json!([{ "from": 100, "to": 161 }])),
+            Outcome::Fail(
+                "UDP port ranges expose risky ports: 111 (rpcbind), \
+                 137 (NetBIOS Name Service), 138 (NetBIOS Datagram), 161 (SNMP)"
+                    .to_string()
+            )
+        );
+        for bad in [json!(null), json!([53]), json!([{ "from": 9, "to": 1 }])] {
+            assert!(
+                matches!(check_risky_udp_port_ranges(&bad), Outcome::Error(_)),
+                "{bad}"
+            );
+        }
     }
 }

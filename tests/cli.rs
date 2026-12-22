@@ -114,7 +114,7 @@ fn hardened_host_passes_every_rule() {
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_text(&output));
     assert!(stdout_text(&output)
-        .contains("29 rules: 0 failed, 0 could not be checked, 29 passed, 0 not applicable"));
+        .contains("30 rules: 0 failed, 0 could not be checked, 30 passed, 0 not applicable"));
 }
 
 #[test]
@@ -129,7 +129,8 @@ fn weak_host_reports_each_kind_of_outcome() {
     assert_eq!(outcomes["FW-002"], "fail");
     assert_eq!(outcomes["AUDIT-001"], "error");
     assert_eq!(outcomes["KERNEL-003"], "error");
-    assert_eq!(outcomes["SSH-002"], "pass");
+    assert_eq!(outcomes["SSH-002"], "fail");
+    assert_eq!(outcomes["SSH-003"], "pass");
     assert!(json_message(&output.stdout, "KERNEL-003").contains("synthetic evaluation failure"));
 }
 
@@ -161,10 +162,24 @@ fn empty_host_cannot_be_checked_and_exits_three() {
 
     assert_eq!(output.status.code(), Some(3), "{}", stderr_text(&output));
     let outcomes = json_outcomes(&output.stdout);
-    assert_eq!(outcomes.len(), 29);
+    assert_eq!(outcomes.len(), 30);
     for (id, outcome) in &outcomes {
         assert_eq!(outcome, "error", "{id}");
     }
+}
+
+#[test]
+fn unreadable_password_is_an_error_not_a_pass() {
+    let dir = copy_flake("fake-flake", "unreadable_password");
+    let output = run_host(&dir, "unreadable", &["--format", "json"]);
+
+    assert_eq!(output.status.code(), Some(3), "{}", stderr_text(&output));
+    let outcomes = json_outcomes(&output.stdout);
+    for (id, outcome) in &outcomes {
+        let expected = if id == "USERS-002" { "error" } else { "pass" };
+        assert_eq!(outcome, expected, "{id}");
+    }
+    assert!(json_message(&output.stdout, "USERS-002").contains("synthetic password failure"));
 }
 
 #[test]
@@ -331,7 +346,10 @@ fn all_hosts_audits_every_host_and_exits_with_worst_status() {
         .iter()
         .map(|h| h["host"].as_str().unwrap())
         .collect();
-    assert_eq!(hosts, vec!["empty", "hardened", "nossh", "weak"]);
+    assert_eq!(
+        hosts,
+        vec!["empty", "hardened", "nossh", "unreadable", "weak"]
+    );
 }
 
 #[test]
@@ -352,7 +370,10 @@ fn sarif_and_nix_formats_produce_valid_outputs() {
     let nix_out = run_host(&dir, "weak", &["--format", "nix"]);
     assert_eq!(nix_out.status.code(), Some(1), "{}", stderr_text(&nix_out));
     let nix_text = stdout_text(&nix_out);
-    assert!(nix_text.contains("{ ... }:\n{"));
+    assert!(nix_text.contains("{ lib, ... }:\n{"));
+    assert!(nix_text.contains("PermitRootLogin = lib.mkForce \"no\";"));
+    // The Redis port needs a manual change; the module must not open any port.
+    assert!(!nix_text.contains("\n  networking.firewall"), "{nix_text}");
     assert!(nix_text.contains("SSH-001"));
     assert!(nix_text.contains("NIX-001"));
 }
@@ -398,10 +419,36 @@ fn stock_nixos_host_has_no_unreadable_options() {
     assert_eq!(outcomes["SSH-002"], "fail");
     assert_eq!(outcomes["SSH-003"], "fail");
     assert_eq!(outcomes["FW-001"], "pass");
-    assert_eq!(outcomes["KERNEL-001"], "pass");
     assert_eq!(outcomes["AUDIT-001"], "fail");
+    // Unset sysctls whose NixOS default is already safe must not fail.
+    for id in [
+        "KERNEL-001",
+        "KERNEL-002",
+        "KERNEL-004",
+        "KERNEL-005",
+        "KERNEL-006",
+    ] {
+        assert_eq!(outcomes[id], "pass", "{id}");
+    }
     // An "error" here means an option was renamed or removed in nixpkgs.
     for (id, outcome) in &outcomes {
         assert_ne!(outcome, "error", "{id}");
+    }
+}
+
+#[test]
+#[ignore = "evaluates real nixpkgs; needs network, run with --ignored"]
+fn generated_module_fixes_a_real_host_when_imported() {
+    let dir = copy_flake("nixos-flake", "generated_module");
+    let module = run_host(&dir, "weak", &["--format", "nix"]);
+    assert_eq!(module.status.code(), Some(1), "{}", stderr_text(&module));
+    fs::write(dir.join("hardening.nix"), &module.stdout).unwrap();
+
+    let output = run_host(&dir, "hardened", &["--format", "json"]);
+    let outcomes = json_outcomes(&output.stdout);
+    for (id, outcome) in &outcomes {
+        // The open SNMP port is the one finding without an automatic fix.
+        let expected = if id == "FW-005" { "fail" } else { "pass" };
+        assert_eq!(outcome, expected, "{id}\n{}", stdout_text(&module));
     }
 }

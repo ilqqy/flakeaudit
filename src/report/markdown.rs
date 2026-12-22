@@ -115,7 +115,7 @@ fn escape_markdown(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Rule, Severity};
+    use crate::model::{Check, Rule, Severity};
     use crate::report::sample_report;
     use serde_json::Value;
 
@@ -175,7 +175,7 @@ mod tests {
                     severity: Severity::Low,
                     rationale: "Example.".to_string(),
                     fix: "example = true;".to_string(),
-                    check: unused_check,
+                    check: Check::One(unused_check),
                 },
                 outcome: Outcome::Pass,
             }],

@@ -6,7 +6,11 @@
       { "from": 8000, "to": 8080 }
     ],
     "networking.firewall.allowedUDPPorts": [5353, 41641],
+    "networking.firewall.allowedUDPPortRanges": [
+      { "from": 1714, "to": 1764 }
+    ],
     "security.sudo.enable": true,
+    "security.sudo.wheelNeedsPassword": true,
     "security.sudo.extraRules": [
       {
         "users": [],
@@ -38,6 +42,7 @@
   "expected": {
     "FW-004": "pass",
     "FW-005": "pass",
+    "FW-006": "pass",
     "SUDO-003": "pass",
     "USERS-002": "pass",
     "SECRET-001": "pass",

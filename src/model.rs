@@ -89,9 +89,38 @@ pub struct Rule {
     pub rationale: String,
     /// Nix snippet that fixes a failure.
     pub fix: String,
-    /// Turns the evaluated value of `option_path` into an outcome. A plain
-    /// function pointer: no captured state, no I/O.
-    pub check: fn(&Value) -> Outcome,
+    /// Turns the evaluated option value(s) into an outcome.
+    pub check: Check,
+}
+
+impl Rule {
+    /// The options `check` needs, without `applies_if`: `option_path`, plus
+    /// the second option of a [`Check::Two`].
+    pub fn checked_paths(&self) -> Vec<&String> {
+        match &self.check {
+            Check::One(_) => vec![&self.option_path],
+            Check::Two { other_path, .. } => vec![&self.option_path, other_path],
+        }
+    }
+}
+
+/// How a rule judges option values. Plain function pointers: no captured
+/// state, no I/O.
+#[derive(Debug, Clone)]
+pub enum Check {
+    /// The value of `option_path` is enough to decide.
+    One(fn(&Value) -> Outcome),
+    /// `option_path` only makes sense together with a second option. For
+    /// example, `PermitRootLogin = "yes"` allows a root password only while
+    /// `PasswordAuthentication` is on.
+    ///
+    /// `check` gets the value of `option_path` first, then `other_path`. The
+    /// runner calls it only when both could be read; otherwise the rule is an
+    /// [`Outcome::Error`].
+    Two {
+        other_path: String,
+        check: fn(&Value, &Value) -> Outcome,
+    },
 }
 
 /// The result of running one rule against one host. Reporters consume these.
@@ -154,12 +183,15 @@ mod tests {
             severity: Severity::Low,
             rationale: "Example rationale.".to_string(),
             fix: "example.enable = true;".to_string(),
-            check: fails_unless_true,
+            check: Check::One(fails_unless_true),
         };
-        // The parentheses matter: `rule.check(...)` would look for a method.
-        assert_eq!((rule.check)(&Value::Bool(true)), Outcome::Pass);
+        assert_eq!(rule.checked_paths(), vec!["example.enable"]);
+        let Check::One(check) = rule.check else {
+            panic!("expected a one-option check");
+        };
+        assert_eq!(check(&Value::Bool(true)), Outcome::Pass);
         assert_eq!(
-            (rule.check)(&Value::Bool(false)),
+            check(&Value::Bool(false)),
             Outcome::Fail("value is false".to_string())
         );
     }

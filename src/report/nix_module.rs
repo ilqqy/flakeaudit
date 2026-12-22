@@ -1,7 +1,10 @@
 //! NixOS hardening module generator (`--format nix` and TUI Nix export).
 //!
-//! Emits a standalone `{ ... }: { ... }` NixOS module containing the suggested
-//! fixes for every failed rule in severity order. Every dynamic string
+//! Emits a standalone NixOS module containing the suggested fixes for every
+//! failed rule in severity order. Each setting is wrapped in `lib.mkForce`: a
+//! rule usually fails because the option is already set to another value, and
+//! a plain second definition would conflict with it (or, for a list, be merged
+//! into it and change nothing). Every dynamic string
 //! (flake reference, host name, finding message) is sanitized onto a single
 //! `#` comment line so hostile flake output can never break out of a comment
 //! and inject Nix code.
@@ -37,9 +40,11 @@ pub fn render_nix_module(report: &Report) -> String {
 
     let _ = writeln!(
         out,
-        "# Review each block before importing into your NixOS configuration."
+        "# Review each block before importing into your NixOS configuration.\n\
+         # mkForce overrides the values your configuration sets now. Blocks with only\n\
+         # comments need a manual change."
     );
-    let _ = writeln!(out, "{{ ... }}:");
+    let _ = writeln!(out, "{{ lib, ... }}:");
     let _ = writeln!(out, "{{");
 
     for (idx, finding) in failures.iter().enumerate() {
@@ -61,13 +66,26 @@ pub fn render_nix_module(report: &Report) -> String {
             if line.is_empty() {
                 out.push('\n');
             } else {
-                let _ = writeln!(out, "  {line}");
+                let _ = writeln!(out, "  {}", force_assignment(line));
             }
         }
     }
 
     let _ = writeln!(out, "}}");
     out
+}
+
+/// Turns `path = value;` into `path = lib.mkForce value;`. Comments stay as
+/// they are. Fixes are written by us, one assignment per line with an atomic
+/// value; a test over all rules checks that.
+fn force_assignment(line: &str) -> String {
+    if line.trim_start().starts_with('#') {
+        return line.to_string();
+    }
+    match line.split_once(" = ") {
+        Some((path, value)) => format!("{path} = lib.mkForce {value}"),
+        None => line.to_string(),
+    }
 }
 
 /// Ensures a string cannot escape a single-line `#` Nix comment.
@@ -78,7 +96,7 @@ fn sanitize_comment(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Finding, Rule, Severity};
+    use crate::model::{Check, Finding, Rule, Severity};
     use crate::report::sample_report;
     use serde_json::Value;
 
@@ -100,7 +118,7 @@ mod tests {
                     severity: Severity::High,
                     rationale: "r".to_string(),
                     fix: "networking.firewall.enable = true;".to_string(),
-                    check: noop,
+                    check: Check::One(noop),
                 },
                 outcome: Outcome::Pass,
             }],
@@ -113,12 +131,45 @@ mod tests {
     #[test]
     fn sample_report_emits_only_failed_fixes_and_sanitizes_comments() {
         let nix = render_nix_module(&sample_report());
-        assert!(nix.contains("{ ... }:\n{"));
+        assert!(nix.contains("{ lib, ... }:\n{"));
+        assert!(nix.contains("  # First remove the old setting.\n  b = lib.mkForce false;\n"));
         assert!(nix.contains("# [critical] EX-005:"));
         assert!(nix.contains("# [high] EX-002:"));
         assert!(!nix.contains("EX-001")); // passed
         assert!(!nix.contains("EX-003")); // error
         assert!(!nix.contains("EX-004")); // not applicable
         assert!(!nix.contains('\x1b'));
+    }
+
+    #[test]
+    fn every_fix_line_is_a_comment_or_one_forced_assignment() {
+        for rule in crate::rules::all_rules() {
+            for line in rule.fix.lines() {
+                if line.starts_with('#') {
+                    assert_eq!(force_assignment(line), line);
+                    continue;
+                }
+                let (path, value) = line.split_once(" = ").unwrap();
+                let value = value.strip_suffix(';').unwrap();
+                // One token, one string or one list: valid as an argument.
+                let atomic =
+                    !value.contains(' ') || (value.starts_with('[') && value.ends_with(']'));
+                assert!(atomic, "{}: {line}", rule.id);
+                assert_eq!(
+                    force_assignment(line),
+                    format!("{path} = lib.mkForce {value};")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn port_fixes_never_open_a_port() {
+        for rule in crate::rules::all_rules() {
+            for line in rule.fix.lines().filter(|line| !line.starts_with('#')) {
+                assert!(!line.contains("allowedTCPPort"), "{}: {line}", rule.id);
+                assert!(!line.contains("allowedUDPPort"), "{}: {line}", rule.id);
+            }
+        }
     }
 }

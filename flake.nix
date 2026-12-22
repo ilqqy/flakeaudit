@@ -88,13 +88,8 @@
                   let
                     r = step cfg parts;
                   in
-                  if r.ok then
-                    let
-                      _ = builtins.toJSON r.val;
-                    in
-                    r
-                  else
-                    r
+                  # `seq` forces the value inside `tryEval`; Nix is lazy.
+                  if r.ok then builtins.seq (builtins.toJSON r.val) r else r
                 );
               in
               if res.success then
@@ -112,16 +107,8 @@
                   _: u:
                   if builtins.isAttrs u then
                     {
-                      hasPassword =
-                        let
-                          r = builtins.tryEval ((u.password or null) != null);
-                        in
-                        if r.success then r.value else false;
-                      hasInitialPassword =
-                        let
-                          r = builtins.tryEval ((u.initialPassword or null) != null);
-                        in
-                        if r.success then r.value else false;
+                      hasPassword = (u.password or null) != null;
+                      hasInitialPassword = (u.initialPassword or null) != null;
                     }
                   else
                     u
@@ -131,13 +118,7 @@
             projEnv =
               v:
               if builtins.isAttrs v then
-                builtins.mapAttrs (
-                  _: val:
-                  let
-                    r = builtins.tryEval (val != null && val != "" && val != [ ]);
-                  in
-                  if r.success then r.value else false
-                ) v
+                builtins.mapAttrs (_: val: val != null && val != "" && val != [ ]) v
               else
                 v;
             snapshot = {
@@ -199,6 +180,11 @@
                 "networking"
                 "firewall"
                 "allowedUDPPorts"
+              ];
+              "networking.firewall.allowedUDPPortRanges" = readPath id [
+                "networking"
+                "firewall"
+                "allowedUDPPortRanges"
               ];
               "security.sudo.enable" = readPath id [
                 "security"

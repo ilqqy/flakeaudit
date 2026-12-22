@@ -197,7 +197,7 @@ pub fn display_order(findings: &[Finding]) -> Vec<&Finding> {
 /// inject terminal escape sequences or Markdown/HTML.
 #[cfg(test)]
 pub(crate) fn sample_report() -> Report {
-    use crate::model::{Rule, Severity};
+    use crate::model::{Check, Rule, Severity};
     use serde_json::Value;
 
     fn unused_check(_value: &Value) -> Outcome {
@@ -213,7 +213,7 @@ pub(crate) fn sample_report() -> Report {
             severity,
             rationale: format!("Why {id} matters."),
             fix: fix.to_string(),
-            check: unused_check,
+            check: Check::One(unused_check),
         }
     }
 
@@ -266,7 +266,7 @@ pub(crate) fn sample_report() -> Report {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Rule, Severity};
+    use crate::model::{Check, Rule, Severity};
     use serde_json::Value;
 
     fn unused_check(_value: &Value) -> Outcome {
@@ -283,7 +283,7 @@ mod tests {
                 severity,
                 rationale: "Example.".to_string(),
                 fix: "example = true;".to_string(),
-                check: unused_check,
+                check: Check::One(unused_check),
             },
             outcome,
         }

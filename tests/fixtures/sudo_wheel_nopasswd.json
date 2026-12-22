@@ -1,0 +1,23 @@
+{
+  "description": "Synthetic host: wheelNeedsPassword is off. extraRules then holds the NOPASSWD rule NixOS generates for wheel, which only SUDO-001 reports.",
+  "options": {
+    "security.sudo.enable": true,
+    "security.sudo.wheelNeedsPassword": false,
+    "security.sudo.extraRules": [
+      {
+        "users": ["root"],
+        "groups": [],
+        "commands": [{ "command": "ALL", "options": ["SETENV"] }]
+      },
+      {
+        "users": [],
+        "groups": ["wheel"],
+        "commands": [{ "command": "ALL", "options": ["SETENV", "NOPASSWD"] }]
+      }
+    ]
+  },
+  "expected": {
+    "SUDO-001": "fail",
+    "SUDO-003": "pass"
+  }
+}

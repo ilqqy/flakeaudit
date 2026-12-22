@@ -3,16 +3,17 @@
 use serde_json::Value;
 
 use super::{check_bool, wrong_type};
-use crate::model::{Outcome, Rule, Severity};
+use crate::model::{Check, Outcome, Rule, Severity};
 
 const SUDO_ENABLED: &str = "security.sudo.enable";
+const WHEEL_NEEDS_PASSWORD: &str = "security.sudo.wheelNeedsPassword";
 
 pub fn rules() -> Vec<Rule> {
     vec![
         Rule {
             id: "SUDO-001".to_string(),
             title: "sudo asks wheel members for a password".to_string(),
-            option_path: "security.sudo.wheelNeedsPassword".to_string(),
+            option_path: WHEEL_NEEDS_PASSWORD.to_string(),
             applies_if: Some(SUDO_ENABLED.to_string()),
             severity: Severity::High,
             rationale: "Without a password, any program running as a wheel user, such as a \
@@ -21,7 +22,7 @@ pub fn rules() -> Vec<Rule> {
                         between a compromised user account and root."
                 .to_string(),
             fix: "security.sudo.wheelNeedsPassword = true;".to_string(),
-            check: check_wheel_needs_password,
+            check: Check::One(check_wheel_needs_password),
         },
         Rule {
             id: "SUDO-002".to_string(),
@@ -36,7 +37,7 @@ pub fn rules() -> Vec<Rule> {
                         working."
                 .to_string(),
             fix: "security.sudo.execWheelOnly = true;".to_string(),
-            check: check_exec_wheel_only,
+            check: Check::One(check_exec_wheel_only),
         },
         Rule {
             id: "SUDO-003".to_string(),
@@ -52,7 +53,10 @@ pub fn rules() -> Vec<Rule> {
             fix: "# Remove \"NOPASSWD\" from options in security.sudo.extraRules\n\
                   # (or restrict it to a dedicated, minimal non-interactive command)."
                 .to_string(),
-            check: check_sudo_extra_rules,
+            check: Check::Two {
+                other_path: WHEEL_NEEDS_PASSWORD.to_string(),
+                check: check_sudo_extra_rules,
+            },
         },
         Rule {
             id: "USERS-001".to_string(),
@@ -70,7 +74,7 @@ pub fn rules() -> Vec<Rule> {
                   # users.users.<name>.hashedPasswordFile = \"/run/secrets/<name>-password\";\n\
                   users.mutableUsers = false;"
                 .to_string(),
-            check: check_mutable_users,
+            check: Check::One(check_mutable_users),
         },
         Rule {
             id: "USERS-002".to_string(),
@@ -86,7 +90,7 @@ pub fn rules() -> Vec<Rule> {
             fix: "# Replace `password` / `initialPassword` with an out-of-store hash file:\n\
                   # users.users.<name>.hashedPasswordFile = \"/run/secrets/<name>-password\";"
                 .to_string(),
-            check: check_plaintext_user_passwords,
+            check: Check::One(check_plaintext_user_passwords),
         },
         Rule {
             id: "SECRET-001".to_string(),
@@ -102,7 +106,7 @@ pub fn rules() -> Vec<Rule> {
             fix: "# Move secret environment variables out of environment.variables into\n\
                   # systemd EnvironmentFile / sops-nix / agenix runtime secrets."
                 .to_string(),
-            check: check_env_variable_secrets,
+            check: Check::One(check_env_variable_secrets),
         },
         Rule {
             id: "AUTH-001".to_string(),
@@ -115,7 +119,7 @@ pub fn rules() -> Vec<Rule> {
                         password."
                 .to_string(),
             fix: "services.displayManager.autoLogin.enable = false;".to_string(),
-            check: check_auto_login,
+            check: Check::One(check_auto_login),
         },
         Rule {
             id: "NIX-001".to_string(),
@@ -131,11 +135,11 @@ pub fn rules() -> Vec<Rule> {
             fix: "# Other users can still build and install packages without being trusted.\n\
                   nix.settings.trusted-users = [ \"root\" ];"
                 .to_string(),
-            check: check_trusted_users,
+            check: Check::One(check_trusted_users),
         },
         Rule {
             id: "NIX-002".to_string(),
-            title: "No extra untrusted users are added via extra-trusted-users".to_string(),
+            title: "No extra users are trusted via extra-trusted-users".to_string(),
             option_path: "nix.settings".to_string(),
             applies_if: None,
             severity: Severity::High,
@@ -144,7 +148,7 @@ pub fn rules() -> Vec<Rule> {
                         Any non-root entry grants root-equivalent privileges over the Nix store."
                 .to_string(),
             fix: "nix.settings.extra-trusted-users = [ ];".to_string(),
-            check: check_extra_trusted_users,
+            check: Check::One(check_extra_trusted_users),
         },
         Rule {
             id: "NIX-003".to_string(),
@@ -157,7 +161,7 @@ pub fn rules() -> Vec<Rule> {
                         unsigned binary cache substitutes into /nix/store."
                 .to_string(),
             fix: "nix.settings.sandbox = true;\nnix.settings.require-sigs = true;".to_string(),
-            check: check_nix_sandbox_and_sigs,
+            check: Check::One(check_nix_sandbox_and_sigs),
         },
     ]
 }
@@ -295,7 +299,14 @@ fn is_secret_env_name(name: &str) -> bool {
 
 /// SUDO-003. Fails when any `security.sudo.extraRules` entry grants `NOPASSWD`
 /// to non-root users or any group.
-fn check_sudo_extra_rules(value: &Value) -> Outcome {
+///
+/// With `wheelNeedsPassword = false`, NixOS itself adds a `NOPASSWD` rule for
+/// wheel to `extraRules`. SUDO-001 already reports that grant, so it is
+/// skipped here instead of being counted twice.
+fn check_sudo_extra_rules(value: &Value, wheel_needs_password: &Value) -> Outcome {
+    let Some(wheel_needs_password) = wheel_needs_password.as_bool() else {
+        return wrong_type("wheelNeedsPassword", "a boolean", wheel_needs_password);
+    };
     let Some(rules) = value.as_array() else {
         return wrong_type("security.sudo.extraRules", "a list of sudo rules", value);
     };
@@ -307,19 +318,23 @@ fn check_sudo_extra_rules(value: &Value) -> Outcome {
                 "security.sudo.extraRules contains a non-object entry {entry}"
             ));
         };
-        let users: Vec<&str> = obj
-            .get("users")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
-        let groups: Vec<&str> = obj
-            .get("groups")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
+        let (users, groups) = match (
+            sudo_subjects(obj.get("users")),
+            sudo_subjects(obj.get("groups")),
+        ) {
+            (Ok(users), Ok(groups)) => (users, groups),
+            (Err(bad), _) | (_, Err(bad)) => {
+                return Outcome::Error(format!(
+                    "security.sudo.extraRules names an invalid user or group {bad}"
+                ));
+            }
+        };
 
         // Rules applying strictly to root are benign.
-        let non_root_users: Vec<&str> = users.into_iter().filter(|&u| u != "root").collect();
+        let non_root_users: Vec<String> = users
+            .into_iter()
+            .filter(|u| u != "root" && u != "#0")
+            .collect();
         if non_root_users.is_empty() && groups.is_empty() {
             continue;
         }
@@ -332,11 +347,14 @@ fn check_sudo_extra_rules(value: &Value) -> Outcome {
                 .and_then(Value::as_array)
                 .is_some_and(|opts| opts.iter().any(|o| o.as_str() == Some("NOPASSWD")))
         });
-        if has_nopasswd {
-            let mut subjects = Vec::new();
-            for u in non_root_users {
-                subjects.push(u.to_string());
-            }
+        let is_wheel_default = !wheel_needs_password
+            && non_root_users.is_empty()
+            && groups == ["wheel"]
+            && commands
+                .iter()
+                .all(|cmd| cmd.get("command").and_then(Value::as_str) == Some("ALL"));
+        if has_nopasswd && !is_wheel_default {
+            let mut subjects = non_root_users;
             for g in groups {
                 subjects.push(format!("%{g}"));
             }
@@ -349,6 +367,24 @@ fn check_sudo_extra_rules(value: &Value) -> Outcome {
     } else {
         Outcome::Fail(format!("NOPASSWD granted to {}", offenders.join("; ")))
     }
+}
+
+/// Reads the `users` or `groups` of a sudo rule. NixOS accepts names and
+/// numeric IDs; an ID is returned the way sudoers writes it, `#1006`.
+/// `Err` is the first element that is neither.
+fn sudo_subjects(value: Option<&Value>) -> Result<Vec<String>, &Value> {
+    let elements = match value {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(value) => value.as_array().ok_or(value)?,
+    };
+    elements
+        .iter()
+        .map(|element| match element {
+            Value::String(name) => Ok(name.clone()),
+            Value::Number(id) => Ok(format!("#{id}")),
+            other => Err(other),
+        })
+        .collect()
 }
 
 fn check_extra_trusted_users(value: &Value) -> Outcome {
@@ -525,7 +561,8 @@ mod tests {
                 "commands": [{ "command": "ALL", "options": ["SETENV"] }]
             }
         ]);
-        assert_eq!(check_sudo_extra_rules(&clean), Outcome::Pass);
+        let on = json!(true);
+        assert_eq!(check_sudo_extra_rules(&clean, &on), Outcome::Pass);
 
         let risky = json!([
             {
@@ -535,9 +572,60 @@ mod tests {
             }
         ]);
         assert_eq!(
-            check_sudo_extra_rules(&risky),
+            check_sudo_extra_rules(&risky, &on),
             Outcome::Fail("NOPASSWD granted to alice, %wheel".to_string())
         );
+    }
+
+    fn nopasswd_rule(users: Value, groups: Value, command: &str) -> Value {
+        json!([{
+            "users": users,
+            "groups": groups,
+            "commands": [{ "command": command, "options": ["NOPASSWD"] }]
+        }])
+    }
+
+    #[test]
+    fn sudo_extra_rules_understands_numeric_ids() {
+        let on = json!(true);
+        assert_eq!(
+            check_sudo_extra_rules(&nopasswd_rule(json!([1000]), json!([1006]), "ALL"), &on),
+            Outcome::Fail("NOPASSWD granted to #1000, %#1006".to_string())
+        );
+        // User ID 0 is root.
+        assert_eq!(
+            check_sudo_extra_rules(&nopasswd_rule(json!([0]), json!([]), "ALL"), &on),
+            Outcome::Pass
+        );
+        assert!(matches!(
+            check_sudo_extra_rules(&nopasswd_rule(json!([true]), json!([]), "ALL"), &on),
+            Outcome::Error(_)
+        ));
+    }
+
+    #[test]
+    fn sudo_extra_rules_leaves_the_nixos_wheel_rule_to_sudo_001() {
+        let wheel = nopasswd_rule(json!([]), json!(["wheel"]), "ALL");
+        assert_eq!(check_sudo_extra_rules(&wheel, &json!(false)), Outcome::Pass);
+        // With wheelNeedsPassword on, somebody wrote this rule by hand.
+        assert!(matches!(
+            check_sudo_extra_rules(&wheel, &json!(true)),
+            Outcome::Fail(_)
+        ));
+        // Other grants are still reported.
+        for other in [
+            nopasswd_rule(json!(["alice"]), json!([]), "ALL"),
+            nopasswd_rule(json!([]), json!(["wheel", "ops"]), "ALL"),
+        ] {
+            assert!(matches!(
+                check_sudo_extra_rules(&other, &json!(false)),
+                Outcome::Fail(_)
+            ));
+        }
+        assert!(matches!(
+            check_sudo_extra_rules(&wheel, &json!(null)),
+            Outcome::Error(_)
+        ));
     }
 
     #[test]

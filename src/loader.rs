@@ -202,16 +202,19 @@ impl Loader {
 
 /// Optional Nix projection applied to sensitive or derivation-bearing options
 /// so neither raw secret values nor unserializable derivations leave Nix.
+///
+/// A value that throws is not caught here: the whole option then becomes an
+/// error, because "could not read" must never look like "no password set".
 fn projection_expr(option_path: &str) -> Option<&'static str> {
     match option_path {
         // Project only boolean flags indicating whether a plaintext password is set.
         // Never export password strings or touch user `packages`/`shell` derivations.
         "users.users" => Some(
-            "v: if builtins.isAttrs v then builtins.mapAttrs (_: u: if builtins.isAttrs u then { hasPassword = let r = builtins.tryEval ((u.password or null) != null); in if r.success then r.value else false; hasInitialPassword = let r = builtins.tryEval ((u.initialPassword or null) != null); in if r.success then r.value else false; } else u) v else v",
+            "v: if builtins.isAttrs v then builtins.mapAttrs (_: u: if builtins.isAttrs u then { hasPassword = (u.password or null) != null; hasInitialPassword = (u.initialPassword or null) != null; } else u) v else v",
         ),
         // Project only key -> non-empty boolean so secret values never leave Nix.
         "environment.variables" => Some(
-            "v: if builtins.isAttrs v then builtins.mapAttrs (_: val: let r = builtins.tryEval (val != null && val != \"\" && val != []); in if r.success then r.value else false) v else v",
+            "v: if builtins.isAttrs v then builtins.mapAttrs (_: val: val != null && val != \"\" && val != []) v else v",
         ),
         _ => None,
     }
@@ -219,9 +222,13 @@ fn projection_expr(option_path: &str) -> Option<&'static str> {
 
 /// Builds a pure Nix `--apply` function that reads each validated option path
 /// from `cfg` inside `builtins.tryEval` and forces JSON-serializability.
+///
+/// The `seq` matters: Nix is lazy, so without it the value would only be
+/// evaluated after `tryEval` returned, and one option that throws would abort
+/// the whole batch.
 fn build_batch_apply_expr(paths: &[String]) -> String {
     let mut expr = String::from(
-        "cfg: let readPath = proj: parts: let step = cur: rem: if rem == [] then { ok = true; val = proj cur; } else if builtins.isAttrs cur && builtins.hasAttr (builtins.head rem) cur then step (builtins.getAttr (builtins.head rem) cur) (builtins.tail rem) else { ok = false; missing = true; }; res = builtins.tryEval (let r = step cfg parts; in if r.ok then let _ = builtins.toJSON r.val; in r else r); in if res.success then res.value else { ok = false; missing = false; }; id = x: x; in { ",
+        "cfg: let readPath = proj: parts: let step = cur: rem: if rem == [] then { ok = true; val = proj cur; } else if builtins.isAttrs cur && builtins.hasAttr (builtins.head rem) cur then step (builtins.getAttr (builtins.head rem) cur) (builtins.tail rem) else { ok = false; missing = true; }; res = builtins.tryEval (let r = step cfg parts; in if r.ok then builtins.seq (builtins.toJSON r.val) r else r); in if res.success then res.value else { ok = false; missing = false; }; id = x: x; in { ",
     );
     for path in paths {
         expr.push('"');
@@ -625,7 +632,8 @@ mod tests {
             "nix.settings.trusted-users".to_string(),
         ]);
         assert!(expr.contains("builtins.tryEval"));
-        assert!(expr.contains("builtins.toJSON"));
+        // `seq` forces the value inside `tryEval`, see the function's docs.
+        assert!(expr.contains("builtins.seq (builtins.toJSON r.val) r"));
         assert!(expr.contains(
             "\"services.openssh.enable\" = readPath id [ \"services\" \"openssh\" \"enable\" ];"
         ));

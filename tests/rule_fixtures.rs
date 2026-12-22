@@ -136,3 +136,20 @@ fn every_rule_has_a_passing_and_a_failing_fixture() {
         }
     }
 }
+
+/// `lib.mkAuditCheck` lists the options it reads by hand. One that is missing
+/// there would make its rule an error in every `nix flake check`.
+#[test]
+fn mk_audit_check_reads_every_option_the_rules_need() {
+    let flake = fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("flake.nix"));
+    let flake = flake.unwrap();
+    for rule in all_rules() {
+        for path in rule.checked_paths().into_iter().chain(&rule.applies_if) {
+            assert!(
+                flake.contains(&format!("\"{path}\" = readPath ")),
+                "{}: flake.nix does not read {path}",
+                rule.id
+            );
+        }
+    }
+}

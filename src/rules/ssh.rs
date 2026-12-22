@@ -3,9 +3,10 @@
 use serde_json::Value;
 
 use super::{check_bool, wrong_type};
-use crate::model::{Outcome, Rule, Severity};
+use crate::model::{Check, Outcome, Rule, Severity};
 
 const SSHD_ENABLED: &str = "services.openssh.enable";
+const PASSWORD_AUTHENTICATION: &str = "services.openssh.settings.PasswordAuthentication";
 
 pub fn rules() -> Vec<Rule> {
     vec![
@@ -17,15 +18,20 @@ pub fn rules() -> Vec<Rule> {
             severity: Severity::Critical,
             rationale: "With PermitRootLogin \"yes\", anyone who guesses or steals the root \
                         password controls the whole machine in one step, and every guess \
-                        targets an account name that exists on every system."
+                        targets an account name that exists on every system. With \
+                        PasswordAuthentication off, \"yes\" only allows root keys, so the \
+                        rule passes."
                 .to_string(),
             fix: r#"services.openssh.settings.PermitRootLogin = "no";"#.to_string(),
-            check: check_permit_root_login,
+            check: Check::Two {
+                other_path: PASSWORD_AUTHENTICATION.to_string(),
+                check: check_root_password_login,
+            },
         },
         Rule {
             id: "SSH-002".to_string(),
             title: "SSH does not accept passwords".to_string(),
-            option_path: "services.openssh.settings.PasswordAuthentication".to_string(),
+            option_path: PASSWORD_AUTHENTICATION.to_string(),
             applies_if: Some(SSHD_ENABLED.to_string()),
             severity: Severity::High,
             rationale: "Passwords can be guessed, brute-forced or reused from a leak; SSH keys \
@@ -35,7 +41,7 @@ pub fn rules() -> Vec<Rule> {
                   # users.users.<name>.openssh.authorizedKeys.keys = [ \"ssh-ed25519 ...\" ];\n\
                   services.openssh.settings.PasswordAuthentication = false;"
                 .to_string(),
-            check: check_password_authentication,
+            check: Check::One(check_password_authentication),
         },
         Rule {
             id: "SSH-003".to_string(),
@@ -51,7 +57,7 @@ pub fn rules() -> Vec<Rule> {
                         that key-only servers do not need. NixOS enables it by default."
                 .to_string(),
             fix: "services.openssh.settings.KbdInteractiveAuthentication = false;".to_string(),
-            check: check_kbd_interactive_authentication,
+            check: Check::One(check_kbd_interactive_authentication),
         },
         Rule {
             id: "SSH-004".to_string(),
@@ -65,7 +71,7 @@ pub fn rules() -> Vec<Rule> {
                         client trusts the forwarding (ssh -Y)."
                 .to_string(),
             fix: "services.openssh.settings.X11Forwarding = false;".to_string(),
-            check: check_x11_forwarding,
+            check: Check::One(check_x11_forwarding),
         },
         Rule {
             id: "SSH-005".to_string(),
@@ -78,7 +84,7 @@ pub fn rules() -> Vec<Rule> {
                         (SSH-002, SSH-003) it adds little, which is why this rule is low."
                 .to_string(),
             fix: "services.fail2ban.enable = true;".to_string(),
-            check: check_fail2ban,
+            check: Check::One(check_fail2ban),
         },
     ]
 }
@@ -101,7 +107,24 @@ fn check_sshd_bool(name: &str, value: &Value, wanted: bool, openssh_default: boo
     }
 }
 
-/// SSH-001. `value` must be a string or `null`.
+/// SSH-001. `PermitRootLogin "yes"` lets root use a password only while sshd
+/// accepts passwords at all, so it passes when `PasswordAuthentication` is
+/// `false`. (NixOS also turns off PAM password checks for sshd then, which
+/// covers keyboard-interactive login.)
+fn check_root_password_login(root_login: &Value, password_authentication: &Value) -> Outcome {
+    let outcome = check_permit_root_login(root_login);
+    if !matches!(outcome, Outcome::Fail(_)) {
+        return outcome;
+    }
+    match password_authentication {
+        Value::Bool(false) => Outcome::Pass,
+        // `null` leaves the OpenSSH default, which accepts passwords.
+        Value::Bool(true) | Value::Null => outcome,
+        other => wrong_type("PasswordAuthentication", "a boolean", other),
+    }
+}
+
+/// The `PermitRootLogin` half of SSH-001. `value` must be a string or `null`.
 /// - `"yes"` fails with the text `PermitRootLogin is "yes"`.
 /// - `"no"`, `"prohibit-password"`, `"without-password"` and
 ///   `"forced-commands-only"` pass: none of them allows a root password.
@@ -148,6 +171,29 @@ mod tests {
         assert_eq!(
             check_permit_root_login(&json!("yes")),
             Outcome::Fail("PermitRootLogin is \"yes\"".to_string())
+        );
+    }
+
+    #[test]
+    fn root_login_yes_is_harmless_only_when_passwords_are_off() {
+        let yes = json!("yes");
+        assert_eq!(
+            check_root_password_login(&yes, &json!(false)),
+            Outcome::Pass
+        );
+        for accepts_passwords in [json!(true), json!(null)] {
+            assert_eq!(
+                check_root_password_login(&yes, &accepts_passwords),
+                Outcome::Fail("PermitRootLogin is \"yes\"".to_string())
+            );
+        }
+        assert!(matches!(
+            check_root_password_login(&yes, &json!("no")),
+            Outcome::Error(_)
+        ));
+        assert_eq!(
+            check_root_password_login(&json!("no"), &json!(true)),
+            Outcome::Pass
         );
     }
 

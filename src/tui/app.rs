@@ -23,7 +23,7 @@ use crate::report::{
     render_sarif, security_score, Counts, Report, SecurityScore,
 };
 use crate::rules::all_rules;
-use crate::runner::{audit_with_progress, AuditProgress};
+use crate::runner::{audit_with_progress, unchecked, AuditProgress};
 
 use super::logo::{LogoPlacement, Theme};
 
@@ -179,11 +179,11 @@ impl ExportModal {
         if self.path == old_default || self.path.is_empty() {
             self.path = default_export_path(host, self.format);
             self.cursor = self.path.chars().count();
-        } else if let Some(stem) = self
-            .path
-            .strip_suffix(".md")
-            .or_else(|| self.path.strip_suffix(".json"))
-        {
+        } else if let Some(stem) = ExportFormat::ALL.iter().find_map(|format| {
+            self.path
+                .strip_suffix(format.extension())?
+                .strip_suffix('.')
+        }) {
             self.path = format!("{stem}.{}", self.format.extension());
             self.cursor = self.path.chars().count();
         }
@@ -1345,8 +1345,17 @@ impl App {
                 if cancel.load(Ordering::Relaxed) {
                     return;
                 }
-                let Ok(loader) = Loader::new(&flake, &host) else {
-                    continue;
+                let loader = match Loader::new(&flake, &host) {
+                    Ok(loader) => loader,
+                    // Show the host as unchecked instead of leaving it out.
+                    Err(error) => {
+                        reports.push(Report {
+                            flake: flake.clone(),
+                            host,
+                            findings: unchecked(&rules, &error),
+                        });
+                        continue;
+                    }
                 };
                 let host_label = host.clone();
                 let findings = audit_with_progress(&loader, &rules, |progress| {
@@ -1799,6 +1808,16 @@ mod tests {
         assert_eq!(modal.path, "flakeaudit-web01.sarif");
         modal.toggle_format("web01");
         assert_eq!(modal.path, "flakeaudit-web01.md");
+    }
+
+    #[test]
+    fn export_modal_updates_a_custom_path_for_every_format() {
+        let mut modal = ExportModal::new("web01");
+        modal.path = "reports/today.md".to_string();
+        for expected in ["json", "nix", "sarif", "md"] {
+            modal.toggle_format("web01");
+            assert_eq!(modal.path, format!("reports/today.{expected}"));
+        }
     }
 
     #[test]

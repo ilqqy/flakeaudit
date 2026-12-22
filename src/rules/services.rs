@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 use super::check_bool;
-use crate::model::{Outcome, Rule, Severity};
+use crate::model::{Check, Outcome, Rule, Severity};
 
 pub fn rules() -> Vec<Rule> {
     vec![
@@ -17,7 +17,7 @@ pub fn rules() -> Vec<Rule> {
                         and capabilities, limiting the blast radius when a process is compromised."
                 .to_string(),
             fix: "security.apparmor.enable = true;".to_string(),
-            check: check_apparmor_enabled,
+            check: Check::One(check_apparmor_enabled),
         },
         Rule {
             id: "CONT-001".to_string(),
@@ -34,7 +34,7 @@ pub fn rules() -> Vec<Rule> {
                   # virtualisation.docker.rootless.enable = true;\n\
                   # or: virtualisation.podman.enable = true;"
                 .to_string(),
-            check: check_rootful_docker,
+            check: Check::One(check_rootful_docker),
         },
     ]
 }

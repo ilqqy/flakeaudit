@@ -10,6 +10,7 @@
       # are the few settings the other hosts change.
       config =
         { permitRootLogin ? "no"
+        , passwordAuthentication ? false
         , sshEnable ? true
         , trustedUsers ? [ "root" ]
         , tcpPorts ? [ 22 ]
@@ -17,7 +18,7 @@
           services.openssh.enable = sshEnable;
           services.openssh.settings = {
             PermitRootLogin = permitRootLogin;
-            PasswordAuthentication = false;
+            PasswordAuthentication = passwordAuthentication;
             KbdInteractiveAuthentication = false;
             X11Forwarding = false;
           };
@@ -27,6 +28,7 @@
             allowedTCPPorts = tcpPorts;
             allowedTCPPortRanges = [ ];
             allowedUDPPorts = [ ];
+            allowedUDPPortRanges = [ ];
             allowPing = false;
           };
           security.sudo = {
@@ -62,11 +64,12 @@
           security.auditd.enable = true;
         };
 
-      # Three rules fail here: SSH-001 (root login), NIX-001 (@wheel is
-      # trusted) and FW-002 (Redis port open). KERNEL-003 fails to evaluate
+      # Four rules fail here: SSH-001 and SSH-002 (root login, passwords),
+      # NIX-001 (@wheel is trusted) and FW-002 (Redis port open). KERNEL-003 fails to evaluate
       # and AUDIT-001 has no option at all, so those two are errors.
       weakBase = config {
         permitRootLogin = "yes";
+        passwordAuthentication = true;
         trustedUsers = [ "root" "@wheel" ];
         tcpPorts = [ 22 6379 ];
       };
@@ -82,7 +85,10 @@
       # looks up `packages.<system>.<path>` and `legacyPackages.<system>.<path>`
       # before `<path>`, so it would audit these insecure copies instead.
       decoy = {
-        nixosConfigurations.hardened.config = config { permitRootLogin = "yes"; };
+        nixosConfigurations.hardened.config = config {
+          permitRootLogin = "yes";
+          passwordAuthentication = true;
+        };
         nixosConfigurations.decoy.config = config { };
       };
       everySystem = {
@@ -99,6 +105,11 @@
         weak.config = weak;
         # sshd is off, so the SSH rules do not apply.
         nossh.config = config { sshEnable = false; };
+        # A password that cannot be read must not look like "no password".
+        unreadable.config = config { } // {
+          users.mutableUsers = false;
+          users.users.alice.password = throw "synthetic password failure";
+        };
         # Nothing is defined at all.
         empty.config = { };
       };

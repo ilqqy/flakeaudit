@@ -1,6 +1,6 @@
 //! Kernel hardening rules.
 //!
-//! The two sysctl rules read the whole `boot.kernel.sysctl` attribute set and
+//! The sysctl rules read the whole `boot.kernel.sysctl` attribute set and
 //! look up one key in it. The keys contain dots (`kernel.kptr_restrict`), so
 //! they cannot be part of an option path; and a key that is not set at all is
 //! a normal state, not an evaluation error.
@@ -8,7 +8,7 @@
 use serde_json::Value;
 
 use super::check_bool;
-use crate::model::{Outcome, Rule, Severity};
+use crate::model::{Check, Outcome, Rule, Severity};
 
 const SYSCTL: &str = "boot.kernel.sysctl";
 
@@ -26,7 +26,7 @@ pub fn rules() -> Vec<Rule> {
                         hides them from root."
                 .to_string(),
             fix: "boot.kernel.sysctl.\"kernel.kptr_restrict\" = 2;".to_string(),
-            check: check_kptr_restrict,
+            check: Check::One(check_kptr_restrict),
         },
         Rule {
             id: "KERNEL-002".to_string(),
@@ -40,7 +40,7 @@ pub fn rules() -> Vec<Rule> {
                         when the sysctl turns the restriction off."
                 .to_string(),
             fix: "boot.kernel.sysctl.\"kernel.dmesg_restrict\" = 1;".to_string(),
-            check: check_dmesg_restrict,
+            check: Check::One(check_dmesg_restrict),
         },
         Rule {
             id: "KERNEL-003".to_string(),
@@ -54,7 +54,7 @@ pub fn rules() -> Vec<Rule> {
                         stops working."
                 .to_string(),
             fix: "security.protectKernelImage = true;".to_string(),
-            check: check_protect_kernel_image,
+            check: Check::One(check_protect_kernel_image),
         },
         Rule {
             id: "KERNEL-004".to_string(),
@@ -65,10 +65,12 @@ pub fn rules() -> Vec<Rule> {
             rationale: "With kernel.yama.ptrace_scope set to 0, any process running under your \
                         user can attach to another process (such as ssh-agent, gpg-agent, or a \
                         browser) and dump secrets from its memory. Setting it to 1 restricts \
-                        ptrace to direct parent-child relationships."
+                        ptrace to direct parent-child relationships. That is also the \
+                        default of kernels built by nixpkgs, so this rule fails only when the \
+                        sysctl turns the restriction off."
                 .to_string(),
             fix: "boot.kernel.sysctl.\"kernel.yama.ptrace_scope\" = 1;".to_string(),
-            check: check_ptrace_scope,
+            check: Check::One(check_ptrace_scope),
         },
         Rule {
             id: "KERNEL-005".to_string(),
@@ -78,23 +80,27 @@ pub fn rules() -> Vec<Rule> {
             severity: Severity::Medium,
             rationale: "Unprivileged eBPF has been a recurring source of local privilege \
                         escalation bugs in the Linux kernel. Disabling it restricts eBPF \
-                        loading to processes with CAP_BPF / CAP_SYS_ADMIN."
+                        loading to processes with CAP_BPF / CAP_SYS_ADMIN. Kernels built by \
+                        nixpkgs disable it by default (CONFIG_BPF_UNPRIV_DEFAULT_OFF=y), so \
+                        this rule fails only when the sysctl turns it back on."
                 .to_string(),
             fix: "boot.kernel.sysctl.\"kernel.unprivileged_bpf_disabled\" = 1;".to_string(),
-            check: check_unprivileged_bpf_disabled,
+            check: Check::One(check_unprivileged_bpf_disabled),
         },
         Rule {
             id: "KERNEL-006".to_string(),
-            title: "IPv4 reverse-path filtering (rp_filter) is enabled".to_string(),
+            title: "IPv4 reverse-path filtering (rp_filter) is not turned off".to_string(),
             option_path: SYSCTL.to_string(),
             applies_if: None,
             severity: Severity::Low,
             rationale: "net.ipv4.conf.all.rp_filter drops packets arriving on an interface that \
                         does not match the routing table back to the source address, helping \
-                        prevent IP spoofing attacks (1 = strict, 2 = loose)."
+                        prevent IP spoofing attacks (1 = strict, 2 = loose). NixOS ships \
+                        systemd's default of 2 for every interface, so this rule fails only \
+                        when the sysctl is set to 0."
                 .to_string(),
             fix: "boot.kernel.sysctl.\"net.ipv4.conf.all.rp_filter\" = 1;".to_string(),
-            check: check_rp_filter,
+            check: Check::One(check_rp_filter),
         },
     ]
 }
@@ -186,36 +192,33 @@ fn check_protect_kernel_image(value: &Value) -> Outcome {
     check_bool("protectKernelImage", value, true)
 }
 
+/// KERNEL-004. Not set passes: nixpkgs kernels enable Yama, whose built-in
+/// default is 1.
 fn check_ptrace_scope(value: &Value) -> Outcome {
     match sysctl_number(value, "kernel.yama.ptrace_scope") {
+        Ok(None) => Outcome::Pass,
         Ok(Some(n)) if (1..=3).contains(&n) => Outcome::Pass,
         Ok(Some(n)) => Outcome::Fail(format!("kernel.yama.ptrace_scope is {n}")),
-        Ok(None) => Outcome::Fail(
-            "kernel.yama.ptrace_scope is not set (kernel default 0 allows any same-user ptrace)"
-                .to_string(),
-        ),
         Err(text) => Outcome::Error(text),
     }
 }
 
+/// KERNEL-005. Not set passes: nixpkgs kernels are built with
+/// `CONFIG_BPF_UNPRIV_DEFAULT_OFF=y`, which makes the default 2.
 fn check_unprivileged_bpf_disabled(value: &Value) -> Outcome {
     match sysctl_number(value, "kernel.unprivileged_bpf_disabled") {
-        Ok(Some(1)) | Ok(Some(2)) => Outcome::Pass,
+        Ok(None) | Ok(Some(1)) | Ok(Some(2)) => Outcome::Pass,
         Ok(Some(n)) => Outcome::Fail(format!("kernel.unprivileged_bpf_disabled is {n}")),
-        Ok(None) => Outcome::Fail(
-            "kernel.unprivileged_bpf_disabled is not explicitly set to 1 or 2".to_string(),
-        ),
         Err(text) => Outcome::Error(text),
     }
 }
 
+/// KERNEL-006. Not set passes: NixOS installs systemd's `50-default.conf`,
+/// which sets `net.ipv4.conf.*.rp_filter = 2` for every interface.
 fn check_rp_filter(value: &Value) -> Outcome {
     match sysctl_number(value, "net.ipv4.conf.all.rp_filter") {
-        Ok(Some(1)) | Ok(Some(2)) => Outcome::Pass,
+        Ok(None) | Ok(Some(1)) | Ok(Some(2)) => Outcome::Pass,
         Ok(Some(n)) => Outcome::Fail(format!("net.ipv4.conf.all.rp_filter is {n}")),
-        Ok(None) => {
-            Outcome::Fail("net.ipv4.conf.all.rp_filter is not explicitly enabled".to_string())
-        }
         Err(text) => Outcome::Error(text),
     }
 }
@@ -405,6 +408,29 @@ mod tests {
             check_dmesg_restrict(&json!(null)),
             Outcome::Error("boot.kernel.sysctl: expected an attribute set, got null".to_string())
         );
+    }
+
+    #[test]
+    fn unset_sysctls_with_a_safe_nixos_default_pass() {
+        type SysctlCheck = fn(&Value) -> Outcome;
+        let checks: [(&str, SysctlCheck); 3] = [
+            ("kernel.yama.ptrace_scope", check_ptrace_scope),
+            (
+                "kernel.unprivileged_bpf_disabled",
+                check_unprivileged_bpf_disabled,
+            ),
+            ("net.ipv4.conf.all.rp_filter", check_rp_filter),
+        ];
+        for (key, check) in checks {
+            assert_eq!(check(&json!({})), Outcome::Pass, "{key}");
+            assert_eq!(check(&json!({ key: null })), Outcome::Pass, "{key}");
+            assert_eq!(check(&json!({ key: 1 })), Outcome::Pass, "{key}");
+            assert_eq!(
+                check(&json!({ key: 0 })),
+                Outcome::Fail(format!("{key} is 0"))
+            );
+            assert!(matches!(check(&json!({ key: "x" })), Outcome::Error(_)));
+        }
     }
 
     #[test]

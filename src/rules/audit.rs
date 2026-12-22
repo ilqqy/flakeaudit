@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 use super::check_bool;
-use crate::model::{Outcome, Rule, Severity};
+use crate::model::{Check, Outcome, Rule, Severity};
 
 pub fn rules() -> Vec<Rule> {
     vec![Rule {
@@ -20,9 +20,9 @@ pub fn rules() -> Vec<Rule> {
         fix: "security.auditd.enable = true;\n\
               security.audit.enable = true;\n\
               # Example rule: record writes to the sudo configuration.\n\
-              security.audit.rules = [ \"-w /etc/sudoers -p wa -k sudoers\" ];"
+              # security.audit.rules = [ \"-w /etc/sudoers -p wa -k sudoers\" ];"
             .to_string(),
-        check: check_auditd,
+        check: Check::One(check_auditd),
     }]
 }
 
