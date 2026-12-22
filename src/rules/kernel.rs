@@ -19,7 +19,7 @@ pub fn rules() -> Vec<Rule> {
             title: "Kernel addresses are hidden from unprivileged users".to_string(),
             option_path: SYSCTL.to_string(),
             applies_if: None,
-            severity: Severity::Medium,
+            severity: Severity::Low,
             rationale: "kernel.kptr_restrict hides kernel memory addresses in files such as \
                         /proc/kallsyms. Kernel exploits often need those addresses to get \
                         around address randomisation (KASLR). NixOS sets 1 by default; 2 also \

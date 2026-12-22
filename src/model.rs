@@ -6,7 +6,13 @@
 
 use serde_json::Value;
 
-/// How serious a failed rule is.
+/// How serious a failed rule is. Rules are rated by what an attacker gains and
+/// what they need first:
+///
+/// - `Critical`: someone on the network can take over the machine in one step.
+/// - `High`: a direct path to root, or serious exposure of data or services.
+/// - `Medium`: useful only with another weakness, or with physical access.
+/// - `Low`: extra hardening or visibility; little risk on its own.
 ///
 /// Variants are declared from least to most severe on purpose: the derived
 /// `PartialOrd`/`Ord` compare enum variants in declaration order, so

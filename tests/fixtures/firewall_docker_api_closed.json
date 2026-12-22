@@ -1,0 +1,11 @@
+{
+  "description": "Synthetic host: firewall on, the Docker API port is closed.",
+  "options": {
+    "networking.firewall.enable": true,
+    "networking.firewall.allowedTCPPorts": [22, 443],
+    "networking.firewall.allowedTCPPortRanges": [{ "from": 8000, "to": 8080 }]
+  },
+  "expected": {
+    "FW-007": "pass"
+  }
+}

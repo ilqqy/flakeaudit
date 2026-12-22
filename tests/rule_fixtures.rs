@@ -153,3 +153,19 @@ fn mk_audit_check_reads_every_option_the_rules_need() {
         }
     }
 }
+
+/// The README table is what people read to learn what a severity means for
+/// them, so it must list every rule with the severity the code uses.
+#[test]
+fn readme_lists_every_rule_with_its_severity() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("README.md");
+    let readme = fs::read_to_string(path).unwrap();
+    for rule in all_rules() {
+        let row = readme
+            .lines()
+            .find(|line| line.starts_with(&format!("| `{}`", rule.id)))
+            .unwrap_or_else(|| panic!("{} is not in the README table", rule.id));
+        let severity = row.split('|').nth(2).unwrap();
+        assert!(severity.contains(rule.severity.as_str()), "{row}");
+    }
+}

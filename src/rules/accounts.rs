@@ -81,7 +81,7 @@ pub fn rules() -> Vec<Rule> {
             title: "No plaintext user passwords are stored in the Nix store".to_string(),
             option_path: "users.users".to_string(),
             applies_if: None,
-            severity: Severity::Critical,
+            severity: Severity::High,
             rationale: "Setting users.users.<name>.password or initialPassword writes the \
                         plaintext password into the NixOS activation script inside /nix/store, \
                         which is world-readable by every local user and often committed to git. \
@@ -113,7 +113,7 @@ pub fn rules() -> Vec<Rule> {
             title: "Graphical automatic login is disabled".to_string(),
             option_path: "services.displayManager.autoLogin.enable".to_string(),
             applies_if: None,
-            severity: Severity::High,
+            severity: Severity::Medium,
             rationale: "With autoLogin enabled, anyone with physical access to the machine can \
                         reboot it and immediately receive an unlocked user session without a \
                         password."

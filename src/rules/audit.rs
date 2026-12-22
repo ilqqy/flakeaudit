@@ -11,7 +11,7 @@ pub fn rules() -> Vec<Rule> {
         title: "The audit daemon is enabled".to_string(),
         option_path: "security.auditd.enable".to_string(),
         applies_if: None,
-        severity: Severity::Medium,
+        severity: Severity::Low,
         rationale: "auditd writes kernel audit events, such as logins, privilege changes and \
                     changes to watched files, to disk. Without it, an investigation after a \
                     compromise has much less to work with. It records little until audit \

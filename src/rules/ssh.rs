@@ -48,7 +48,7 @@ pub fn rules() -> Vec<Rule> {
             title: "SSH does not offer keyboard-interactive login".to_string(),
             option_path: "services.openssh.settings.KbdInteractiveAuthentication".to_string(),
             applies_if: Some(SSHD_ENABLED.to_string()),
-            severity: Severity::Medium,
+            severity: Severity::Low,
             rationale: "Keyboard-interactive login hands authentication to PAM. On NixOS, \
                         PAM checks passwords for sshd only while PasswordAuthentication is on, \
                         so this setting alone does not allow passwords. It does once \

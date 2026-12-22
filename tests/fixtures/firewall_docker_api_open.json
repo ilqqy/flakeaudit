@@ -1,0 +1,11 @@
+{
+  "description": "Synthetic host: firewall on, the Docker API port is inside an open range.",
+  "options": {
+    "networking.firewall.enable": true,
+    "networking.firewall.allowedTCPPorts": [22],
+    "networking.firewall.allowedTCPPortRanges": [{ "from": 2000, "to": 2400 }]
+  },
+  "expected": {
+    "FW-007": "fail"
+  }
+}

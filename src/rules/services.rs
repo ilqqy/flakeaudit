@@ -12,9 +12,10 @@ pub fn rules() -> Vec<Rule> {
             title: "AppArmor mandatory access control is enabled".to_string(),
             option_path: "security.apparmor.enable".to_string(),
             applies_if: None,
-            severity: Severity::Medium,
+            severity: Severity::Low,
             rationale: "AppArmor confines services and applications to explicitly allowed files \
-                        and capabilities, limiting the blast radius when a process is compromised."
+                        and capabilities, limiting the blast radius when a process is compromised. NixOS ships \
+                        few profiles, so it confines little until you add some."
                 .to_string(),
             fix: "security.apparmor.enable = true;".to_string(),
             check: Check::One(check_apparmor_enabled),

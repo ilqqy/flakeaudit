@@ -11,7 +11,7 @@
 **Read-only security audit for evaluated NixOS flake configurations.**
 
 [![CI](https://github.com/ilqqy/flakeaudit/actions/workflows/ci.yml/badge.svg)](https://github.com/ilqqy/flakeaudit/actions/workflows/ci.yml)
-[![Rules](https://img.shields.io/badge/rules-30%20checks-5277C3?style=flat-square)](#rules)
+[![Rules](https://img.shields.io/badge/rules-31%20checks-5277C3?style=flat-square)](#rules)
 [![Rust](https://img.shields.io/badge/rust-forbid%28unsafe__code%29-1E293B?style=flat-square&logo=rust&logoColor=white)](Cargo.toml)
 [![Nix Flake](https://img.shields.io/badge/nix-flake%20ready-5277C3?style=flat-square&logo=nixos&logoColor=white)](flake.nix)
 [![License: MIT](https://img.shields.io/badge/license-MIT-1E293B?style=flat-square)](LICENSE)
@@ -22,7 +22,7 @@
 
 ---
 
-`flakeaudit` evaluates your NixOS `nixosConfigurations` in **1–2 batched `nix eval --json` rounds** and checks them against **30 hardening rules** before you deploy. It never regex-parses `.nix` files, never touches `flake.lock`, and never connects to live hosts.
+`flakeaudit` evaluates your NixOS `nixosConfigurations` in **1–2 batched `nix eval --json` rounds** and checks them against **31 hardening rules** before you deploy. It never regex-parses `.nix` files, never touches `flake.lock`, and never connects to live hosts.
 
 - **Interactive TUI & CI-ready CLI** — Ratatui interface with a severity-weighted Security Score (`A+`–`F`), live search, one-key fix copy, multi-host overview, and 5 export formats (`terminal`, `json`, `markdown`, `nix`, `sarif`).
 - **Fail-closed & secret-safe** — unreadable options report `ERROR` (exit `3`), never `PASS`; plaintext passwords and env secrets are checked via boolean/key-only Nix projections so secret values never leave Nix.
@@ -60,9 +60,9 @@ FAIL   high      FW-002      No risky TCP service ports are open on all interfac
             # only on the interface that needs it, for example a VPN:
             # networking.firewall.interfaces."wg0".allowedTCPPorts = [ <port> ];
 ...
-PASS   medium    AUDIT-001   The audit daemon is enabled
+PASS   low       AUDIT-001   The audit daemon is enabled
 
-30 rules: 2 failed, 0 could not be checked, 28 passed, 0 not applicable
+31 rules: 2 failed, 0 could not be checked, 29 passed, 0 not applicable
 ```
 
 <details>
@@ -104,7 +104,7 @@ Run `flakeaudit` with no arguments in a terminal to open the **interactive TUI**
 | `--all-hosts` | `false` | Audit every host in one run and exit with the worst status. |
 | `--format <FMT>` | `terminal` | `terminal`, `json`, `markdown`, `nix` (hardening module), or `sarif` (2.1.0). |
 | `--fail-on <SEV>` | `low` | Minimum failing severity for nonzero exit: `low`, `medium`, `high`, `critical`. |
-| `--profile <PROF>` | `server` | `server` (all 30 rules) or `desktop` (skips `FW-003`, `USERS-001`, `KERNEL-003`, `SEC-001`, `AUDIT-001`). |
+| `--profile <PROF>` | `server` | `server` (all 31 rules) or `desktop` (skips `FW-003`, `USERS-001`, `KERNEL-003`, `SEC-001`, `AUDIT-001`). |
 | `--ignore <IDS>` | *(none)* | Comma-separated or repeatable rule IDs to skip (e.g. `--ignore FW-003,NIX-001`). |
 | `--tui` | `false` | Force the interactive terminal UI. |
 
@@ -201,51 +201,59 @@ jobs:
 | Area | Rules | What's checked |
 | :--- | :---: | :--- |
 | **SSH** | 5 | Root password login, password & keyboard-interactive auth, X11 forwarding, `fail2ban` |
-| **Firewall** | 6 | Firewall enabled, 16 risky TCP ports, 7 risky UDP ports, TCP and UDP port ranges, ICMP ping |
+| **Firewall** | 7 | Firewall enabled, unencrypted Docker API port, 15 risky TCP ports, 7 risky UDP ports, TCP and UDP port ranges, ICMP ping |
 | **Accounts & Secrets** | 7 | `sudo` password/wheel/`extraRules` `NOPASSWD`, mutable users, plaintext `/nix/store` passwords, secret env vars, graphical auto-login |
 | **Nix Daemon** | 3 | `trusted-users`, `extra-trusted-users`, build sandbox & `require-sigs` |
 | **Kernel** | 6 | `kptr_restrict`, `dmesg_restrict`, `protectKernelImage`, `ptrace_scope`, unprivileged eBPF, IPv4 `rp_filter` |
 | **Services & Audit** | 3 | AppArmor MAC, rootful Docker daemon, `auditd` |
 
 <details>
-<summary>Browse all 30 rules &amp; checked NixOS options</summary>
+<summary>Browse all 31 rules &amp; checked NixOS options</summary>
 
-Severity: 🔴 `critical` · 🟠 `high` · 🟡 `medium` · 🔵 `low` · `†` skipped under `--profile desktop`
+| Severity | Meaning |
+| :--- | :--- |
+| 🔴 `critical` | Someone on the network can take over the machine in one step |
+| 🟠 `high` | A direct path to root, or serious exposure of data or services |
+| 🟡 `medium` | Useful to an attacker only with another weakness, or with physical access |
+| 🔵 `low` | Extra hardening or visibility; little risk on its own |
+
+`†` skipped under `--profile desktop`
 
 | ID | Severity | Check | Option |
 | :--- | :--- | :--- | :--- |
 | `SSH-001` | 🔴 critical | Root cannot log in over SSH with a password | `services.openssh.settings.PermitRootLogin` *(passes when `PasswordAuthentication` is off)* |
 | `SSH-002` | 🟠 high | SSH does not accept passwords | `services.openssh.settings.PasswordAuthentication` |
-| `SSH-003` | 🟡 medium | SSH does not offer keyboard-interactive login | `services.openssh.settings.KbdInteractiveAuthentication` |
+| `SSH-003` | 🔵 low | SSH does not offer keyboard-interactive login | `services.openssh.settings.KbdInteractiveAuthentication` |
 | `SSH-004` | 🔵 low | SSH does not forward X11 | `services.openssh.settings.X11Forwarding` |
 | `SSH-005` | 🔵 low | Repeated failed logins blocked (`fail2ban`) | `services.fail2ban.enable` |
 | `FW-001` | 🟠 high | Firewall is enabled | `networking.firewall.enable` |
 | `FW-002` | 🟠 high | No risky TCP ports open on all interfaces | `networking.firewall.allowedTCPPorts` |
 | `FW-003` `†` | 🔵 low | Host does not answer ICMP ping | `networking.firewall.allowPing` |
 | `FW-004` | 🟠 high | No TCP port range covers a risky service port | `networking.firewall.allowedTCPPortRanges` |
-| `FW-005` | 🟠 high | No risky UDP ports open on all interfaces | `networking.firewall.allowedUDPPorts` |
-| `FW-006` | 🟠 high | No UDP port range covers a risky service port | `networking.firewall.allowedUDPPortRanges` |
+| `FW-005` | 🟡 medium | No risky UDP ports open on all interfaces | `networking.firewall.allowedUDPPorts` |
+| `FW-006` | 🟡 medium | No UDP port range covers a risky service port | `networking.firewall.allowedUDPPortRanges` |
+| `FW-007` | 🔴 critical | Unencrypted Docker API port (2375) not open on all interfaces | `networking.firewall.allowedTCPPorts`, `allowedTCPPortRanges` |
 | `SUDO-001` | 🟠 high | `sudo` asks wheel members for a password | `security.sudo.wheelNeedsPassword` |
 | `SUDO-002` | 🔵 low | Only wheel members can execute `sudo` | `security.sudo.execWheelOnly` |
 | `SUDO-003` | 🟠 high | `sudo` `extraRules` do not grant `NOPASSWD` | `security.sudo.extraRules` |
 | `USERS-001` `†` | 🔵 low | Accounts managed declaratively (`mutableUsers = false`) | `users.mutableUsers` |
-| `USERS-002` | 🔴 critical | No plaintext `password`/`initialPassword` in `/nix/store` | `users.users` *(boolean projection)* |
+| `USERS-002` | 🟠 high | No plaintext `password`/`initialPassword` in `/nix/store` | `users.users` *(boolean projection)* |
 | `SECRET-001` | 🟠 high | No `*_TOKEN`/`*_SECRET`/`*_PASSWORD`/`*_API_KEY` in global env | `environment.variables` *(key-only projection)* |
-| `AUTH-001` | 🟠 high | Graphical automatic login is disabled | `services.displayManager.autoLogin.enable` |
+| `AUTH-001` | 🟡 medium | Graphical automatic login is disabled | `services.displayManager.autoLogin.enable` |
 | `NIX-001` | 🟠 high | Only `"root"` is trusted by the Nix daemon | `nix.settings.trusted-users` |
 | `NIX-002` | 🟠 high | No non-root users in `extra-trusted-users` | `nix.settings` |
 | `NIX-003` | 🟠 high | Build sandbox and `require-sigs` are enabled | `nix.settings` |
-| `KERNEL-001` | 🟡 medium | Kernel addresses hidden (`kptr_restrict` = 1 or 2) | `boot.kernel.sysctl` |
+| `KERNEL-001` | 🔵 low | Kernel addresses hidden (`kptr_restrict` = 1 or 2) | `boot.kernel.sysctl` |
 | `KERNEL-002` | 🔵 low | Kernel log readable only by root (`dmesg_restrict`) | `boot.kernel.sysctl` |
 | `KERNEL-003` `†` | 🔵 low | Running kernel cannot be replaced without reboot | `security.protectKernelImage` |
 | `KERNEL-004` | 🟡 medium | Unprivileged `ptrace` restricted (`ptrace_scope >= 1`) | `boot.kernel.sysctl` |
 | `KERNEL-005` | 🟡 medium | Unprivileged eBPF disabled (`unprivileged_bpf_disabled`) | `boot.kernel.sysctl` |
 | `KERNEL-006` | 🔵 low | IPv4 reverse-path filtering not turned off (`rp_filter`) | `boot.kernel.sysctl` |
-| `SEC-001` `†` | 🟡 medium | AppArmor mandatory access control enabled | `security.apparmor.enable` |
+| `SEC-001` `†` | 🔵 low | AppArmor mandatory access control enabled | `security.apparmor.enable` |
 | `CONT-001` | 🟡 medium | Rootful Docker daemon is not enabled | `virtualisation.docker.enable` |
-| `AUDIT-001` `†` | 🟡 medium | Linux audit daemon (`auditd`) is enabled | `security.auditd.enable` |
+| `AUDIT-001` `†` | 🔵 low | Linux audit daemon (`auditd`) is enabled | `security.auditd.enable` |
 
-- **Risky TCP ports (`FW-002`, `FW-004`):** `21`, `23`, `111`, `135`, `139`, `445`, `2049`, `2375`, `3306`, `3389`, `5432`, `5900`, `6379`, `9200`, `11211`, `27017`.
+- **Risky TCP ports (`FW-002`, `FW-004`):** `21`, `23`, `111`, `135`, `139`, `445`, `2049`, `3306`, `3389`, `5432`, `5900`, `6379`, `9200`, `11211`, `27017`.
 - **Risky UDP ports (`FW-005`, `FW-006`):** `69`, `111`, `137`, `138`, `161`, `1900`, `11211`.
 - **Unset sysctls:** `KERNEL-002`, `KERNEL-004`, `KERNEL-005` and `KERNEL-006` pass when the sysctl is not set, because stock NixOS kernels and systemd already default to a safe value. A custom kernel may not.
 - **Scoring:** Weights `critical = 4`, `high = 3`, `medium = 2`, `low = 1`. `N/A` is excluded, `ERROR` penalizes the score, and any `critical` failure caps the grade at `C`.
@@ -262,7 +270,7 @@ Severity: 🔴 `critical` · 🟠 `high` · 🟡 `medium` · 🔵 `low` · `†`
 <details>
 <summary>Known limitations &amp; scope</summary>
 
-- **Coverage:** Passing these 30 checks does not guarantee a secure host; CVEs, runtime state, and arbitrary service configs are out of scope.
+- **Coverage:** Passing these 31 checks does not guarantee a secure host; CVEs, runtime state, and arbitrary service configs are out of scope.
 - **Secondary overrides:** Free-form escape hatches like `nix.extraOptions`, `security.sudo.extraConfig` (plus `sudo-rs`/`doas`), `services.openssh.extraConfig`, per-interface firewall rules, and manual `iptables`/`nftables` rules are not parsed. `PermitRootLogin = "prohibit-password"` (key-only root login) passes `SSH-001`.
 - **Timeouts:** `nix eval` has no built-in timeout — always run under a CI job timeout.
 - **Host names:** Only `[A-Za-z0-9_-]` host names are accepted; Markdown reports do not neutralize URLs or `@mentions`.
