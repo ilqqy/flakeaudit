@@ -109,6 +109,19 @@
                     {
                       hasPassword = (u.password or null) != null;
                       hasInitialPassword = (u.initialPassword or null) != null;
+                      # The option that takes effect, strongest first. `enable` is
+                      # read last: it can depend on unrelated options.
+                      hasEmptyPassword =
+                        let
+                          set = builtins.filter (p: p != null) [
+                            (u.hashedPasswordFile or null)
+                            (u.password or null)
+                            (u.hashedPassword or null)
+                            (u.initialPassword or null)
+                            (u.initialHashedPassword or null)
+                          ];
+                        in
+                        set != [ ] && builtins.head set == "" && (u.enable or true);
                     }
                   else
                     u

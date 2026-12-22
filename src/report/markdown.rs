@@ -97,7 +97,7 @@ fn push_error_section(out: &mut String, finding: &Finding) {
 /// Makes text from the audited flake safe to place in Markdown: control,
 /// line-separator and bidirectional-control characters become spaces, and
 /// characters that Markdown or HTML would interpret get a backslash.
-fn escape_markdown(text: &str) -> String {
+pub(crate) fn escape_markdown(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for c in text.chars() {
         if is_unsafe_char(c) {

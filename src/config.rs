@@ -113,6 +113,21 @@ pub fn select_rules(rules: Vec<Rule>, profile: Profile, ignored: &[String]) -> V
         .collect()
 }
 
+/// A warning for IDs in `ignored` that match no rule, usually typos: such an
+/// entry does nothing, and the rule the user meant still runs.
+pub fn unknown_ignores_warning(rules: &[Rule], ignored: &[String]) -> Option<String> {
+    let unknown: Vec<&str> = ignored
+        .iter()
+        .map(|id| id.trim())
+        .filter(|id| !id.is_empty() && !rules.iter().any(|r| r.id.eq_ignore_ascii_case(id)))
+        .collect();
+    if unknown.is_empty() {
+        None
+    } else {
+        Some(format!("no such rule to ignore: {}", unknown.join(", ")))
+    }
+}
+
 /// Minimal, zero-dependency parser for `.flakeaudit.toml`.
 ///
 /// Supports comments (`# ...`), `profile = "server" | "desktop"`,
@@ -261,6 +276,20 @@ mod tests {
         assert!(parse_toml_config("profile = \"laptop\"").is_err());
         assert!(parse_toml_config("fail_on = \"extreme\"").is_err());
         assert!(parse_toml_config("ignore = [\"FW-003\"").is_err());
+    }
+
+    #[test]
+    fn warns_about_ignored_ids_that_match_no_rule() {
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let rules = all_rules();
+        assert_eq!(
+            unknown_ignores_warning(&rules, &ids(&["fw-002", " NIX-001 ", ""])),
+            None
+        );
+        assert_eq!(
+            unknown_ignores_warning(&rules, &ids(&["FW-02", "NIX-001", "SHH-001"])),
+            Some("no such rule to ignore: FW-02, SHH-001".to_string())
+        );
     }
 
     #[test]

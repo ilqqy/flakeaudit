@@ -51,7 +51,8 @@ pub fn rules() -> Vec<Rule> {
                         can abuse those NOPASSWD commands silently."
                 .to_string(),
             fix: "# Remove \"NOPASSWD\" from options in security.sudo.extraRules\n\
-                  # (or restrict it to a dedicated, minimal non-interactive command)."
+                  # If one specific command really needs it, keep the rule and add \"SUDO-003\"\n\
+                  # to `ignore` in .flakeaudit.toml."
                 .to_string(),
             check: Check::Two {
                 other_path: WHEEL_NEEDS_PASSWORD.to_string(),
@@ -91,6 +92,23 @@ pub fn rules() -> Vec<Rule> {
                   # users.users.<name>.hashedPasswordFile = \"/run/secrets/<name>-password\";"
                 .to_string(),
             check: Check::One(check_plaintext_user_passwords),
+        },
+        Rule {
+            id: "USERS-003".to_string(),
+            title: "No account can log in without a password".to_string(),
+            option_path: "users.users".to_string(),
+            applies_if: None,
+            severity: Severity::Medium,
+            rationale: "An empty hashedPassword or initialHashedPassword means no password at \
+                        all: anyone at the machine's console can log in as that user. NixOS \
+                        does not allow it over SSH, su or sudo. It is meant for live systems \
+                        such as the installer image."
+                .to_string(),
+            fix: "# Set a password hash (create one with mkpasswd), or use \"!\" to disable\n\
+                  # password login for the account:\n\
+                  # users.users.<name>.hashedPasswordFile = \"/run/secrets/<name>-password\";"
+                .to_string(),
+            check: Check::One(check_empty_passwords),
         },
         Rule {
             id: "SECRET-001".to_string(),
@@ -220,6 +238,36 @@ fn check_plaintext_user_passwords(value: &Value) -> Outcome {
         Outcome::Fail(format!(
             "plaintext password configured for {}",
             exposed.join(", ")
+        ))
+    }
+}
+
+/// USERS-003. Reads `hasEmptyPassword` from the same projection of
+/// `users.users`; Nix works out which password option takes effect.
+fn check_empty_passwords(value: &Value) -> Outcome {
+    let Some(users) = value.as_object() else {
+        return wrong_type("users.users", "an attribute set of users", value);
+    };
+    let mut open_accounts = Vec::new();
+    for (name, entry) in users {
+        match entry.get("hasEmptyPassword").and_then(Value::as_bool) {
+            Some(true) => open_accounts.push(name.as_str()),
+            Some(false) => {}
+            None => {
+                return Outcome::Error(format!(
+                    "users.users.{name}: could not tell whether the password is empty"
+                ));
+            }
+        }
+    }
+    open_accounts.sort_unstable();
+
+    if open_accounts.is_empty() {
+        Outcome::Pass
+    } else {
+        Outcome::Fail(format!(
+            "no password needed for {}",
+            open_accounts.join(", ")
         ))
     }
 }
@@ -667,6 +715,25 @@ mod tests {
                     .to_string()
             )
         );
+    }
+
+    #[test]
+    fn empty_passwords_fail_and_a_missing_flag_is_an_error() {
+        assert_eq!(
+            check_empty_passwords(&json!({ "root": { "hasEmptyPassword": false } })),
+            Outcome::Pass
+        );
+        assert_eq!(
+            check_empty_passwords(&json!({
+                "root": { "hasEmptyPassword": true },
+                "bob": { "hasEmptyPassword": false },
+                "alice": { "hasEmptyPassword": true }
+            })),
+            Outcome::Fail("no password needed for alice, root".to_string())
+        );
+        for bad in [json!(null), json!({ "root": {} }), json!({ "root": 1 })] {
+            assert!(matches!(check_empty_passwords(&bad), Outcome::Error(_)));
+        }
     }
 
     #[test]

@@ -208,9 +208,12 @@ impl Loader {
 fn projection_expr(option_path: &str) -> Option<&'static str> {
     match option_path {
         // Project only boolean flags indicating whether a plaintext password is set.
+        // `hasEmptyPassword` looks at the option that takes effect: the list is in
+        // NixOS's order of precedence, strongest first. `enable` comes last because
+        // for some system users it depends on unrelated options (fileSystems).
         // Never export password strings or touch user `packages`/`shell` derivations.
         "users.users" => Some(
-            "v: if builtins.isAttrs v then builtins.mapAttrs (_: u: if builtins.isAttrs u then { hasPassword = (u.password or null) != null; hasInitialPassword = (u.initialPassword or null) != null; } else u) v else v",
+            "v: if builtins.isAttrs v then builtins.mapAttrs (_: u: if builtins.isAttrs u then { hasPassword = (u.password or null) != null; hasInitialPassword = (u.initialPassword or null) != null; hasEmptyPassword = let set = builtins.filter (p: p != null) [ (u.hashedPasswordFile or null) (u.password or null) (u.hashedPassword or null) (u.initialPassword or null) (u.initialHashedPassword or null) ]; in set != [] && builtins.head set == \"\" && (u.enable or true); } else u) v else v",
         ),
         // Project only key -> non-empty boolean so secret values never leave Nix.
         "environment.variables" => Some(

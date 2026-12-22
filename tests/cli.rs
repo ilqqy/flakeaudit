@@ -114,7 +114,7 @@ fn hardened_host_passes_every_rule() {
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_text(&output));
     assert!(stdout_text(&output)
-        .contains("31 rules: 0 failed, 0 could not be checked, 31 passed, 0 not applicable"));
+        .contains("32 rules: 0 failed, 0 could not be checked, 32 passed, 0 not applicable"));
 }
 
 #[test]
@@ -162,7 +162,7 @@ fn empty_host_cannot_be_checked_and_exits_three() {
 
     assert_eq!(output.status.code(), Some(3), "{}", stderr_text(&output));
     let outcomes = json_outcomes(&output.stdout);
-    assert_eq!(outcomes.len(), 31);
+    assert_eq!(outcomes.len(), 32);
     for (id, outcome) in &outcomes {
         assert_eq!(outcome, "error", "{id}");
     }
@@ -176,7 +176,8 @@ fn unreadable_password_is_an_error_not_a_pass() {
     assert_eq!(output.status.code(), Some(3), "{}", stderr_text(&output));
     let outcomes = json_outcomes(&output.stdout);
     for (id, outcome) in &outcomes {
-        let expected = if id == "USERS-002" { "error" } else { "pass" };
+        let reads_users = ["USERS-002", "USERS-003"].contains(&id.as_str());
+        let expected = if reads_users { "error" } else { "pass" };
         assert_eq!(outcome, expected, "{id}");
     }
     assert!(json_message(&output.stdout, "USERS-002").contains("synthetic password failure"));
@@ -350,6 +351,68 @@ fn all_hosts_audits_every_host_and_exits_with_worst_status() {
         hosts,
         vec!["empty", "hardened", "nossh", "unreadable", "weak"]
     );
+}
+
+#[test]
+fn all_hosts_reports_a_host_with_an_unsupported_name_as_unchecked() {
+    let dir = TempDir::new("all_hosts_odd_names");
+    fs::write(
+        dir.join("flake.nix"),
+        r#"{ outputs = { self }: { nixosConfigurations = {
+            ok.config.security.auditd.enable = true;
+            "web.example".config = { };
+            "<b>|x`".config = { };
+        }; }; }"#,
+    )
+    .unwrap();
+    let flake = dir.to_str().unwrap();
+
+    let output = run(&["--flake", flake, "--all-hosts", "--format", "json"]);
+    assert_eq!(output.status.code(), Some(3), "{}", stderr_text(&output));
+    let root: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let hosts = root["hosts"].as_array().unwrap();
+    assert_eq!(hosts.len(), 3);
+    for host in hosts {
+        let passed = if host["host"] == "ok" { 1 } else { 0 };
+        assert_eq!(host["summary"]["pass"], passed, "{}", host["host"]);
+        assert_eq!(host["summary"]["error"], 32 - passed, "{}", host["host"]);
+    }
+
+    let markdown = run(&["--flake", flake, "--all-hosts", "--format", "markdown"]);
+    let text = stdout_text(&markdown);
+    assert!(text.contains("| \\<b\\>\\|x\\` | F (0%)"), "{text}");
+}
+
+#[test]
+fn empty_password_is_reported_only_when_it_takes_effect() {
+    let dir = TempDir::new("empty_password");
+    fs::write(
+        dir.join("flake.nix"),
+        r#"{ outputs = { self }: { nixosConfigurations.box.config.users.users = {
+            root.initialHashedPassword = "";
+            alice = { initialHashedPassword = ""; hashedPasswordFile = "/run/pw"; };
+            bob.hashedPassword = "!";
+            carol = { enable = false; hashedPassword = ""; };
+            dave.hashedPassword = "";
+            erin = { };
+        }; }; }"#,
+    )
+    .unwrap();
+
+    let output = run_host(&dir, "box", &["--format", "json"]);
+    assert_eq!(
+        json_message(&output.stdout, "USERS-003"),
+        "no password needed for dave, root"
+    );
+}
+
+#[test]
+fn unknown_ignored_rule_prints_a_warning() {
+    let dir = copy_flake("fake-flake", "ignore_typo");
+    let output = run_host(&dir, "hardened", &["--ignore", "FW-02,FW-003"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stderr_text(&output).contains("warning: no such rule to ignore: FW-02\n"));
 }
 
 #[test]

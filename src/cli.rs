@@ -15,15 +15,15 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, ValueEnum};
 use serde_json::Value;
 
-use crate::config::{select_rules, AuditConfig, Profile};
+use crate::config::{select_rules, unknown_ignores_warning, AuditConfig, Profile};
 use crate::loader::{list_hosts, LoadError, Loader};
 use crate::model::{Finding, Outcome, Severity};
 use crate::report::{
-    count, render_json, render_markdown, render_nix_module, render_sarif, render_sarif_multi,
-    render_terminal, sanitize, security_score, Report,
+    count, escape_markdown, render_json, render_markdown, render_nix_module, render_sarif,
+    render_sarif_multi, render_terminal, sanitize, security_score, Report,
 };
 use crate::rules::all_rules;
-use crate::runner::{audit, run_rules, Values};
+use crate::runner::{audit, run_rules, unchecked, Values};
 use crate::tui::run_tui;
 
 pub const EXIT_OK: u8 = 0;
@@ -121,6 +121,12 @@ pub fn run(args: &Args) -> Result<u8> {
         .unwrap_or(Profile::Server);
     let mut effective_ignore = file_cfg.map(|c| c.ignore).unwrap_or_default();
     effective_ignore.extend(args.ignore.iter().cloned());
+    // The TUI shows this warning itself.
+    if !args.tui && !auto_tui {
+        if let Some(warning) = unknown_ignores_warning(&all_rules(), &effective_ignore) {
+            let _ = writeln!(io::stderr(), "flakeaudit: warning: {}", sanitize(&warning));
+        }
+    }
 
     if let Some(json_path) = &args.eval_json {
         let raw = fs::read_to_string(json_path)
@@ -226,14 +232,18 @@ pub fn run(args: &Args) -> Result<u8> {
         let mut reports = Vec::with_capacity(sorted_hosts.len());
         let mut worst_code = EXIT_OK;
         for host in sorted_hosts {
-            let loader = Loader::new(&args.flake, &host)?;
             let _ = writeln!(
                 io::stderr(),
                 "flakeaudit: auditing host {host:?} (profile: {}, {} rules)...",
                 effective_profile.as_str(),
                 rules.len()
             );
-            let findings = audit(&loader, &rules);
+            // A host we cannot address (for example with a `.` in its name) must
+            // not hide the others, nor look clean.
+            let findings = match Loader::new(&args.flake, &host) {
+                Ok(loader) => audit(&loader, &rules),
+                Err(error) => unchecked(&rules, &error),
+            };
             let host_code = exit_code(&findings, effective_fail_on);
             worst_code = combine_exit_codes(worst_code, host_code);
             reports.push(Report {
@@ -410,8 +420,8 @@ fn render_multi_report(
                 let s = security_score(&r.findings);
                 let _ = writeln!(
                     out,
-                    "| `{}` | {} ({}%) | {} | {} | {} | {} |",
-                    sanitize(&r.host),
+                    "| {} | {} ({}%) | {} | {} | {} | {} |",
+                    escape_markdown(&r.host),
                     s.grade,
                     s.score,
                     c.fail,

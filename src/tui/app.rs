@@ -15,7 +15,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use ratatui::layout::Rect;
 use ratatui::widgets::ListState;
 
-use crate::config::{select_rules, AuditConfig, Profile};
+use crate::config::{select_rules, unknown_ignores_warning, AuditConfig, Profile};
 use crate::loader::{list_hosts, LoadError, Loader};
 use crate::model::{Finding, Outcome, Severity};
 use crate::report::{
@@ -1325,6 +1325,9 @@ impl App {
         let active_profile = self.profile;
         let mut ignored = file_cfg.map(|c| c.ignore).unwrap_or_default();
         ignored.extend(self.cli_ignore.iter().cloned());
+        if let Some(warning) = unknown_ignores_warning(&all_rules(), &ignored) {
+            self.set_toast(format!("Config warning: {warning}"), true);
+        }
 
         let job_id = self.start_new_job();
         let cancel = Arc::clone(&self.cancel_flag);
@@ -1419,6 +1422,9 @@ impl App {
         let active_profile = self.profile;
         let mut ignored = file_cfg.map(|c| c.ignore).unwrap_or_default();
         ignored.extend(self.cli_ignore.iter().cloned());
+        if let Some(warning) = unknown_ignores_warning(&all_rules(), &ignored) {
+            self.set_toast(format!("Config warning: {warning}"), true);
+        }
 
         let job_id = self.start_new_job();
         let cancel = Arc::clone(&self.cancel_flag);

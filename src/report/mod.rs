@@ -16,6 +16,7 @@ mod sarif;
 mod terminal;
 
 pub use json::render_json;
+pub(crate) use markdown::escape_markdown;
 pub use markdown::render_markdown;
 pub use nix_module::render_nix_module;
 pub use sarif::{render_sarif, render_sarif_multi};
@@ -81,14 +82,14 @@ pub struct SecurityScore {
 /// Computes a severity-weighted security score across all applicable findings.
 ///
 /// Weights: Critical=4, High=3, Medium=2, Low=1. `NotApplicable` findings are
-/// excluded; `Error` findings count against the score (fail-closed). Any
-/// `Critical` failure caps the letter grade at `C`.
+/// excluded; `Error` findings count against the score (fail-closed). A
+/// `Critical` rule that failed or could not be checked caps the grade at `C`.
 pub fn security_score(findings: &[Finding]) -> SecurityScore {
     let mut earned: usize = 0;
     let mut possible: usize = 0;
     let mut passed: usize = 0;
     let mut applicable: usize = 0;
-    let mut has_critical_fail = false;
+    let mut critical_not_passed = false;
 
     for finding in findings {
         let weight = match finding.rule.severity {
@@ -104,16 +105,12 @@ pub fn security_score(findings: &[Finding]) -> SecurityScore {
                 passed += 1;
                 applicable += 1;
             }
-            Outcome::Fail(_) => {
+            Outcome::Fail(_) | Outcome::Error(_) => {
                 possible += weight;
                 applicable += 1;
                 if finding.rule.severity == Severity::Critical {
-                    has_critical_fail = true;
+                    critical_not_passed = true;
                 }
-            }
-            Outcome::Error(_) => {
-                possible += weight;
-                applicable += 1;
             }
             Outcome::NotApplicable(_) => {}
         }
@@ -131,7 +128,7 @@ pub fn security_score(findings: &[Finding]) -> SecurityScore {
         50..=64 => "D",
         _ => "F",
     };
-    if has_critical_fail && matches!(grade, "A+" | "A" | "B") {
+    if critical_not_passed && matches!(grade, "A+" | "A" | "B") {
         grade = "C";
     }
 
@@ -367,5 +364,10 @@ mod tests {
         let s2 = security_score(&crit_fail);
         assert!(s2.score >= 80);
         assert_eq!(s2.grade, "C");
+
+        // Not knowing is no better than failing.
+        let mut unreadable = crit_fail;
+        unreadable[0].outcome = Outcome::Error("boom".to_string());
+        assert_eq!(security_score(&unreadable), s2);
     }
 }

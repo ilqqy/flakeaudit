@@ -20,7 +20,7 @@
     ],
     "services.displayManager.autoLogin.enable": false,
     "users.users": {
-      "root": { "hasPassword": false, "hasInitialPassword": false }
+      "root": { "hasPassword": false, "hasInitialPassword": false, "hasEmptyPassword": false }
     },
     "environment.variables": {
       "EDITOR": true
@@ -45,6 +45,7 @@
     "FW-006": "pass",
     "SUDO-003": "pass",
     "USERS-002": "pass",
+    "USERS-003": "pass",
     "SECRET-001": "pass",
     "AUTH-001": "pass",
     "NIX-002": "pass",

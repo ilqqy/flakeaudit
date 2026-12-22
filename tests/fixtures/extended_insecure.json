@@ -20,7 +20,8 @@
     ],
     "services.displayManager.autoLogin.enable": true,
     "users.users": {
-      "alice": { "hasPassword": true, "hasInitialPassword": false }
+      "alice": { "hasPassword": true, "hasInitialPassword": false, "hasEmptyPassword": false },
+      "root": { "hasPassword": false, "hasInitialPassword": false, "hasEmptyPassword": true }
     },
     "environment.variables": {
       "GITHUB_TOKEN": true
@@ -45,6 +46,7 @@
     "FW-006": "fail",
     "SUDO-003": "fail",
     "USERS-002": "fail",
+    "USERS-003": "fail",
     "SECRET-001": "fail",
     "AUTH-001": "fail",
     "NIX-002": "fail",
