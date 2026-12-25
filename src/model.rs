@@ -6,13 +6,18 @@
 
 use serde_json::Value;
 
+/// The `option_path` of rules that read the flake's lock file instead of an
+/// option of one host.
+pub const FLAKE_LOCK: &str = "flake.lock";
+
 /// How serious a failed rule is. Rules are rated by what an attacker gains and
 /// what they need first:
 ///
 /// - `Critical`: someone on the network can take over the machine in one step.
 /// - `High`: a direct path to root, or serious exposure of data or services.
 /// - `Medium`: useful only with another weakness, or with physical access.
-/// - `Low`: extra hardening or visibility; little risk on its own.
+/// - `Low`: extra hardening or visibility; little risk on its own. Also every
+///   bloat rule, which is not about security at all.
 ///
 /// Variants are declared from least to most severe on purpose: the derived
 /// `PartialOrd`/`Ord` compare enum variants in declaration order, so
@@ -67,7 +72,7 @@ pub enum Outcome {
     Error(String),
 }
 
-/// One security check, as plain data.
+/// One check, as plain data.
 ///
 /// The runner evaluates `option_path` for a host and calls `check` with the
 /// resulting JSON value. If `applies_if` is set, the runner evaluates that
@@ -79,7 +84,7 @@ pub struct Rule {
     /// One-line summary.
     pub title: String,
     /// Option to evaluate, relative to `config`, for example
-    /// `services.openssh.settings.PermitRootLogin`.
+    /// `services.openssh.settings.PermitRootLogin`, or [`FLAKE_LOCK`].
     pub option_path: String,
     /// Boolean option that must be `true` for this rule to apply, for example
     /// `services.openssh.enable`. `None` means the rule always applies.
@@ -100,6 +105,11 @@ pub struct Rule {
 }
 
 impl Rule {
+    /// Whether this rule is about wasted space instead of security.
+    pub fn is_bloat(&self) -> bool {
+        self.id.starts_with("BLOAT-")
+    }
+
     /// The options `check` needs, without `applies_if`: `option_path`, plus
     /// the second option of a [`Check::Two`].
     pub fn checked_paths(&self) -> Vec<&String> {

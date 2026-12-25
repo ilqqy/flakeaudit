@@ -12,7 +12,7 @@
         modules = [
           {
             boot.loader.grub.enable = false;
-            fileSystems."/".device = "/dev/sda1";
+            fileSystems."/" = { device = "/dev/sda1"; fsType = "ext4"; };
             system.stateVersion = "25.11";
             services.openssh.enable = true;
           }

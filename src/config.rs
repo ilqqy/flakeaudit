@@ -18,7 +18,8 @@ pub enum Profile {
     Server,
     /// Workstation/laptop profile that skips server-specific rules such as
     /// `FW-003` (ping), `USERS-001` (mutableUsers), `KERNEL-003` (disables
-    /// hibernation), `SEC-001` (AppArmor), and `AUDIT-001` (auditd).
+    /// hibernation), `SEC-001` (AppArmor), `AUDIT-001` (auditd), `BLOAT-007`
+    /// (NixOS manual), and `BLOAT-008` (graphical desktop).
     Desktop,
 }
 
@@ -49,7 +50,15 @@ impl Profile {
     pub fn ignored_rules(self) -> &'static [&'static str] {
         match self {
             Profile::Server => &[],
-            Profile::Desktop => &["FW-003", "USERS-001", "KERNEL-003", "SEC-001", "AUDIT-001"],
+            Profile::Desktop => &[
+                "FW-003",
+                "USERS-001",
+                "KERNEL-003",
+                "SEC-001",
+                "AUDIT-001",
+                "BLOAT-007",
+                "BLOAT-008",
+            ],
         }
     }
 }

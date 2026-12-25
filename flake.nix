@@ -64,6 +64,8 @@
             profile ? "server",
             failOn ? "low",
             ignore ? [ ],
+            # Your ./flake.lock, for BLOAT-001. Without it that rule is skipped.
+            flakeLock ? null,
           }:
           let
             cfg = nixosConfiguration.config;
@@ -134,7 +136,31 @@
                 builtins.mapAttrs (_: val: val != null && val != "" && val != [ ]) v
               else
                 v;
+            # `or null`: `tryEval` cannot catch a missing attribute.
+            projGc = v: {
+              automatic = v.automatic or null;
+              options = v.options or null;
+            };
+            projPackages =
+              v:
+              if builtins.isList v then
+                builtins.map (
+                  p:
+                  let
+                    n = builtins.parseDrvName (p.name or "");
+                  in
+                  {
+                    pname = p.pname or n.name;
+                    version = p.version or n.version;
+                  }
+                ) v
+              else
+                v;
             snapshot = {
+              "flake.lock" = {
+                ok = true;
+                val = if flakeLock == null then null else builtins.fromJSON (builtins.readFile flakeLock);
+              };
               "services.openssh.enable" = readPath id [
                 "services"
                 "openssh"
@@ -268,6 +294,66 @@
               "security.auditd.enable" = readPath id [
                 "security"
                 "auditd"
+                "enable"
+              ];
+              "nix.enable" = readPath id [
+                "nix"
+                "enable"
+              ];
+              "nix.gc" = readPath projGc [
+                "nix"
+                "gc"
+              ];
+              "programs.nh.clean.enable" = readPath id [
+                "programs"
+                "nh"
+                "clean"
+                "enable"
+              ];
+              "nix.optimise.automatic" = readPath id [
+                "nix"
+                "optimise"
+                "automatic"
+              ];
+              "boot.loader.systemd-boot.enable" = readPath id [
+                "boot"
+                "loader"
+                "systemd-boot"
+                "enable"
+              ];
+              "boot.loader.systemd-boot.configurationLimit" = readPath id [
+                "boot"
+                "loader"
+                "systemd-boot"
+                "configurationLimit"
+              ];
+              "virtualisation.docker.autoPrune.enable" = readPath id [
+                "virtualisation"
+                "docker"
+                "autoPrune"
+                "enable"
+              ];
+              "environment.systemPackages" = readPath projPackages [
+                "environment"
+                "systemPackages"
+              ];
+              "documentation.enable" = readPath id [
+                "documentation"
+                "enable"
+              ];
+              "documentation.nixos.enable" = readPath id [
+                "documentation"
+                "nixos"
+                "enable"
+              ];
+              "services.xserver.enable" = readPath id [
+                "services"
+                "xserver"
+                "enable"
+              ];
+              "services.displayManager.enable" = readPath id [
+                "services"
+                "displayManager"
                 "enable"
               ];
             };

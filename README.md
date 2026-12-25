@@ -8,10 +8,10 @@
 
 # flakeaudit
 
-**Read-only security audit for evaluated NixOS flake configurations.**
+**Read-only security and bloat audit for evaluated NixOS flake configurations.**
 
 [![CI](https://github.com/ilqqy/flakeaudit/actions/workflows/ci.yml/badge.svg)](https://github.com/ilqqy/flakeaudit/actions/workflows/ci.yml)
-[![Rules](https://img.shields.io/badge/rules-32%20checks-5277C3?style=flat-square)](#rules)
+[![Rules](https://img.shields.io/badge/rules-40%20checks-5277C3?style=flat-square)](#rules)
 [![Rust](https://img.shields.io/badge/rust-forbid%28unsafe__code%29-1E293B?style=flat-square&logo=rust&logoColor=white)](Cargo.toml)
 [![Nix Flake](https://img.shields.io/badge/nix-flake%20ready-5277C3?style=flat-square&logo=nixos&logoColor=white)](flake.nix)
 [![License: MIT](https://img.shields.io/badge/license-MIT-1E293B?style=flat-square)](LICENSE)
@@ -22,10 +22,11 @@
 
 ---
 
-`flakeaudit` evaluates your NixOS `nixosConfigurations` in **1–2 batched `nix eval --json` rounds** and checks them against **32 hardening rules** before you deploy. It never regex-parses `.nix` files, never touches `flake.lock`, and never connects to live hosts.
+`flakeaudit` evaluates your NixOS `nixosConfigurations` in **1–2 batched `nix eval --json` rounds** (plus one `nix flake metadata` call to read the lock file) and checks them against **32 hardening rules and 8 bloat rules** before you deploy. It never regex-parses `.nix` files, never changes `flake.lock`, and never connects to live hosts.
 
 - **Interactive TUI & CI-ready CLI** — Ratatui interface with a severity-weighted Security Score (`A+`–`F`), live search, one-key fix copy, multi-host overview, and 5 export formats (`terminal`, `json`, `markdown`, `nix`, `sarif`).
 - **Fail-closed & secret-safe** — unreadable options report `ERROR` (exit `3`), never `PASS`; plaintext passwords and env secrets are checked via boolean/key-only Nix projections so secret values never leave Nix.
+- **Bloat checks** — duplicate `nixpkgs` copies in `flake.lock`, old generations, duplicate package versions and more. They are all `low` and never change the Security Score.
 - **Hermetic `nix flake check`** — drop `flakeaudit.lib.mkAuditCheck` into `checks.<system>` to gate hosts inside the Nix sandbox.
 
 ---
@@ -62,7 +63,7 @@ FAIL   high      FW-002      No risky TCP service ports are open on all interfac
 ...
 PASS   low       AUDIT-001   The audit daemon is enabled
 
-32 rules: 2 failed, 0 could not be checked, 30 passed, 0 not applicable
+40 rules: 2 failed, 0 could not be checked, 37 passed, 1 not applicable
 ```
 
 <details>
@@ -104,7 +105,7 @@ Run `flakeaudit` with no arguments in a terminal to open the **interactive TUI**
 | `--all-hosts` | `false` | Audit every host in one run and exit with the worst status. |
 | `--format <FMT>` | `terminal` | `terminal`, `json`, `markdown`, `nix` (hardening module), or `sarif` (2.1.0). |
 | `--fail-on <SEV>` | `low` | Minimum failing severity for nonzero exit: `low`, `medium`, `high`, `critical`. |
-| `--profile <PROF>` | `server` | `server` (all 32 rules) or `desktop` (skips `FW-003`, `USERS-001`, `KERNEL-003`, `SEC-001`, `AUDIT-001`). |
+| `--profile <PROF>` | `server` | `server` (all 40 rules) or `desktop` (skips `FW-003`, `USERS-001`, `KERNEL-003`, `SEC-001`, `AUDIT-001`, `BLOAT-007`, `BLOAT-008`). |
 | `--ignore <IDS>` | *(none)* | Comma-separated or repeatable rule IDs to skip (e.g. `--ignore FW-003,NIX-001`). Unknown IDs print a warning. |
 | `--tui` | `false` | Force the interactive terminal UI. |
 
@@ -155,6 +156,7 @@ Add `lib.mkAuditCheck` to `checks.<system>` to audit your host hermetically insi
       profile = "server"; # or "desktop"
       failOn = "high";
       ignore = [ "NIX-001" ];
+      flakeLock = ./flake.lock; # for BLOAT-001; without it that rule is N/A
     };
   };
 }
@@ -206,16 +208,17 @@ jobs:
 | **Nix Daemon** | 3 | `trusted-users`, `extra-trusted-users`, build sandbox & `require-sigs` |
 | **Kernel** | 6 | `kptr_restrict`, `dmesg_restrict`, `protectKernelImage`, `ptrace_scope`, unprivileged eBPF, IPv4 `rp_filter` |
 | **Services & Audit** | 3 | AppArmor MAC, rootful Docker daemon, `auditd` |
+| **Bloat** | 8 | Duplicate `nixpkgs` in `flake.lock`, old generations, store deduplication, boot entries, Docker leftovers, duplicate package versions, manual, desktop on a server |
 
 <details>
-<summary>Browse all 32 rules &amp; checked NixOS options</summary>
+<summary>Browse all 40 rules &amp; checked NixOS options</summary>
 
 | Severity | Meaning |
 | :--- | :--- |
 | 🔴 `critical` | Someone on the network can take over the machine in one step |
 | 🟠 `high` | A direct path to root, or serious exposure of data or services |
 | 🟡 `medium` | Useful to an attacker only with another weakness, or with physical access |
-| 🔵 `low` | Extra hardening or visibility; little risk on its own |
+| 🔵 `low` | Extra hardening or visibility; little risk on its own. Also every bloat rule |
 
 `†` skipped under `--profile desktop`
 
@@ -253,11 +256,20 @@ jobs:
 | `SEC-001` `†` | 🔵 low | AppArmor mandatory access control enabled | `security.apparmor.enable` |
 | `CONT-001` | 🟡 medium | Rootful Docker daemon is not enabled | `virtualisation.docker.enable` |
 | `AUDIT-001` `†` | 🔵 low | Linux audit daemon (`auditd`) is enabled | `security.auditd.enable` |
+| `BLOAT-001` | 🔵 low | Flake inputs do not bring their own copy of `nixpkgs` | `flake.lock` *(copies you list as direct inputs are fine)* |
+| `BLOAT-002` | 🔵 low | Old system generations are deleted automatically | `nix.gc`, `programs.nh.clean.enable` |
+| `BLOAT-003` | 🔵 low | Identical files in the Nix store are deduplicated | `nix.optimise.automatic`, `nix.settings` |
+| `BLOAT-004` | 🔵 low | `systemd-boot` keeps a limited number of generations | `boot.loader.systemd-boot.configurationLimit` |
+| `BLOAT-005` | 🔵 low | Unused Docker data is pruned automatically | `virtualisation.docker.autoPrune.enable` |
+| `BLOAT-006` | 🔵 low | No package is installed in several versions | `environment.systemPackages` *(name and version only)* |
+| `BLOAT-007` `†` | 🔵 low | The NixOS manual is not installed | `documentation.nixos.enable` |
+| `BLOAT-008` `†` | 🔵 low | No graphical desktop on a server | `services.xserver.enable`, `services.displayManager.enable` |
 
 - **Risky TCP ports (`FW-002`, `FW-004`):** `21`, `23`, `111`, `135`, `139`, `445`, `2049`, `3306`, `3389`, `5432`, `5900`, `6379`, `9200`, `11211`, `27017`.
 - **Risky UDP ports (`FW-005`, `FW-006`):** `69`, `111`, `137`, `138`, `161`, `1900`, `11211`.
 - **Unset sysctls:** `KERNEL-002`, `KERNEL-004`, `KERNEL-005` and `KERNEL-006` pass when the sysctl is not set, because stock NixOS kernels and systemd already default to a safe value. A custom kernel may not.
-- **Scoring:** Weights `critical = 4`, `high = 3`, `medium = 2`, `low = 1`. `N/A` is excluded, `ERROR` penalizes the score, and a `critical` rule that fails or cannot be checked caps the grade at `C`.
+- **Bloat in CI:** a failed bloat rule exits `1` under the default `--fail-on low`, like any other `low` rule. Use `--fail-on medium` or `--ignore` to keep it out of the exit code.
+- **Scoring:** Bloat rules do not count. Weights `critical = 4`, `high = 3`, `medium = 2`, `low = 1`. `N/A` is excluded, `ERROR` penalizes the score, and a `critical` rule that fails or cannot be checked caps the grade at `C`.
 
 </details>
 
@@ -271,8 +283,9 @@ jobs:
 <details>
 <summary>Known limitations &amp; scope</summary>
 
-- **Coverage:** Passing these 32 checks does not guarantee a secure host; CVEs, runtime state, and arbitrary service configs are out of scope.
+- **Coverage:** Passing these checks does not guarantee a secure host; CVEs, runtime state, and arbitrary service configs are out of scope.
 - **Secondary overrides:** Free-form escape hatches like `nix.extraOptions`, `security.sudo.extraConfig` (plus `sudo-rs`/`doas`), `services.openssh.extraConfig`, per-interface firewall rules, and manual `iptables`/`nftables` rules are not parsed. `PermitRootLogin = "prohibit-password"` (key-only root login) passes `SSH-001`.
+- **Bloat rules:** `BLOAT-001` recognizes the official `NixOS/nixpkgs`, not forks. `BLOAT-008` misses a desktop started without X or a display manager, for example Hyprland from a TTY. Flake inputs that are declared but never used are not detected.
 - **Timeouts:** `nix eval` has no built-in timeout — always run under a CI job timeout.
 - **Host names:** Only `[A-Za-z0-9_-]` host names can be audited; `--all-hosts` reports any other host as unchecked. Markdown reports do not neutralize URLs or `@mentions`.
 

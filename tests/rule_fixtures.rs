@@ -23,7 +23,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 
-use flakeaudit::model::{Outcome, Rule};
+use flakeaudit::model::{Outcome, Rule, FLAKE_LOCK};
 use flakeaudit::rules::all_rules;
 use flakeaudit::runner::{run_rules, Values};
 use serde_json::Value;
@@ -145,8 +145,10 @@ fn mk_audit_check_reads_every_option_the_rules_need() {
     let flake = flake.unwrap();
     for rule in all_rules() {
         for path in rule.checked_paths().into_iter().chain(&rule.applies_if) {
+            // The lock file is not an option, so it is not read with readPath.
+            let reader = if path == FLAKE_LOCK { "{" } else { "readPath " };
             assert!(
-                flake.contains(&format!("\"{path}\" = readPath ")),
+                flake.contains(&format!("\"{path}\" = {reader}")),
                 "{}: flake.nix does not read {path}",
                 rule.id
             );

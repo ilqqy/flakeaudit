@@ -9,6 +9,7 @@ use crate::model::{Outcome, Rule};
 
 mod accounts;
 mod audit;
+mod bloat;
 mod firewall;
 mod kernel;
 mod services;
@@ -23,6 +24,7 @@ pub fn all_rules() -> Vec<Rule> {
     rules.extend(kernel::rules());
     rules.extend(services::rules());
     rules.extend(audit::rules());
+    rules.extend(bloat::rules());
     rules
 }
 

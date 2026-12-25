@@ -114,7 +114,7 @@ fn hardened_host_passes_every_rule() {
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr_text(&output));
     assert!(stdout_text(&output)
-        .contains("32 rules: 0 failed, 0 could not be checked, 32 passed, 0 not applicable"));
+        .contains("40 rules: 0 failed, 0 could not be checked, 39 passed, 1 not applicable"));
 }
 
 #[test]
@@ -162,9 +162,11 @@ fn empty_host_cannot_be_checked_and_exits_three() {
 
     assert_eq!(output.status.code(), Some(3), "{}", stderr_text(&output));
     let outcomes = json_outcomes(&output.stdout);
-    assert_eq!(outcomes.len(), 32);
+    assert_eq!(outcomes.len(), 40);
     for (id, outcome) in &outcomes {
-        assert_eq!(outcome, "error", "{id}");
+        // The lock file belongs to the flake, so it is readable for any host.
+        let expected = if id == "BLOAT-001" { "pass" } else { "error" };
+        assert_eq!(outcome, expected, "{id}");
     }
 }
 
@@ -176,8 +178,11 @@ fn unreadable_password_is_an_error_not_a_pass() {
     assert_eq!(output.status.code(), Some(3), "{}", stderr_text(&output));
     let outcomes = json_outcomes(&output.stdout);
     for (id, outcome) in &outcomes {
-        let reads_users = ["USERS-002", "USERS-003"].contains(&id.as_str());
-        let expected = if reads_users { "error" } else { "pass" };
+        let expected = match id.as_str() {
+            "USERS-002" | "USERS-003" => "error",
+            "BLOAT-005" => "not_applicable",
+            _ => "pass",
+        };
         assert_eq!(outcome, expected, "{id}");
     }
     assert!(json_message(&output.stdout, "USERS-002").contains("synthetic password failure"));
@@ -373,9 +378,10 @@ fn all_hosts_reports_a_host_with_an_unsupported_name_as_unchecked() {
     let hosts = root["hosts"].as_array().unwrap();
     assert_eq!(hosts.len(), 3);
     for host in hosts {
-        let passed = if host["host"] == "ok" { 1 } else { 0 };
+        // AUDIT-001 and, from the lock file, BLOAT-001.
+        let passed = if host["host"] == "ok" { 2 } else { 0 };
         assert_eq!(host["summary"]["pass"], passed, "{}", host["host"]);
-        assert_eq!(host["summary"]["error"], 32 - passed, "{}", host["host"]);
+        assert_eq!(host["summary"]["error"], 40 - passed, "{}", host["host"]);
     }
 
     let markdown = run(&["--flake", flake, "--all-hosts", "--format", "markdown"]);
@@ -403,6 +409,76 @@ fn empty_password_is_reported_only_when_it_takes_effect() {
     assert_eq!(
         json_message(&output.stdout, "USERS-003"),
         "no password needed for dave, root"
+    );
+}
+
+#[test]
+fn an_input_with_its_own_nixpkgs_is_named() {
+    // Only the lock file matters here, so it is written by hand. The hashes
+    // are made up; Nix would only notice if it had to fetch the inputs.
+    let dir = TempDir::new("nixpkgs_copies");
+    fs::write(
+        dir.join("flake.nix"),
+        r#"{
+            inputs.nixpkgs.url = "github:NixOS/nixpkgs";
+            inputs.app.url = "github:example/app";
+            outputs = { self, ... }: { nixosConfigurations.box.config = { }; };
+        }"#,
+    )
+    .unwrap();
+    let locked = |owner: &str, repo: &str, digit: &str| {
+        serde_json::json!({
+            "locked": {
+                "type": "github", "owner": owner, "repo": repo, "lastModified": 1,
+                "narHash": format!("sha256-{}=", digit.repeat(43)), "rev": digit.repeat(40),
+            },
+            "original": { "type": "github", "owner": owner, "repo": repo },
+        })
+    };
+    let mut app = locked("example", "app", "0");
+    app["inputs"] = serde_json::json!({ "nixpkgs": "nixpkgs" });
+    let lock = serde_json::json!({
+        "version": 7,
+        "root": "root",
+        "nodes": {
+            "root": { "inputs": { "app": "app", "nixpkgs": "nixpkgs_2" } },
+            "app": app,
+            "nixpkgs": locked("NixOS", "nixpkgs", "4"),
+            "nixpkgs_2": locked("NixOS", "nixpkgs", "8"),
+        },
+    });
+    fs::write(dir.join("flake.lock"), lock.to_string()).unwrap();
+
+    let output = run_host(&dir, "box", &["--format", "json"]);
+    assert_eq!(
+        json_message(&output.stdout, "BLOAT-001"),
+        "2 copies of nixpkgs are locked; extra ones come from app/nixpkgs"
+    );
+}
+
+#[test]
+fn incomplete_bloat_options_only_affect_their_own_rule() {
+    let dir = TempDir::new("incomplete_bloat");
+    fs::write(
+        dir.join("flake.nix"),
+        r#"{ outputs = { self }: { nixosConfigurations.box.config = {
+            nix.enable = true;
+            nix.gc.automatic = true;
+            programs.nh.clean.enable = false;
+            environment.systemPackages = [
+                { pname = "a"; version = null; }
+                { pname = "b"; version = "1"; }
+                { name = "b-2"; }
+            ];
+        }; }; }"#,
+    )
+    .unwrap();
+
+    let output = run_host(&dir, "box", &["--format", "json"]);
+    assert_eq!(json_outcomes(&output.stdout)["BLOAT-002"], "error");
+    assert_eq!(
+        json_message(&output.stdout, "BLOAT-006"),
+        "several versions of b (1, 2)"
     );
 }
 
@@ -510,8 +586,13 @@ fn generated_module_fixes_a_real_host_when_imported() {
     let output = run_host(&dir, "hardened", &["--format", "json"]);
     let outcomes = json_outcomes(&output.stdout);
     for (id, outcome) in &outcomes {
-        // The open SNMP port is the one finding without an automatic fix.
-        let expected = if id == "FW-005" { "fail" } else { "pass" };
+        let expected = match id.as_str() {
+            // The open SNMP port is the one finding without an automatic fix.
+            "FW-005" => "fail",
+            // This host has neither systemd-boot nor Docker.
+            "BLOAT-004" | "BLOAT-005" => "not_applicable",
+            _ => "pass",
+        };
         assert_eq!(outcome, expected, "{id}\n{}", stdout_text(&module));
     }
 }

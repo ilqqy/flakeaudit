@@ -1,8 +1,9 @@
 //! Loader: reads options from a host's evaluated NixOS configuration.
 //!
-//! Every read runs one `nix eval --json` process. The command is built as an
-//! argument list for [`std::process::Command`], never as a shell string, and
-//! the flake reference, host name and option path are validated first.
+//! Every read runs one `nix eval --json` process, or `nix flake metadata` for
+//! the lock file. The command is built as an argument list for
+//! [`std::process::Command`], never as a shell string, and the flake
+//! reference, host name and option path are validated first.
 //!
 //! The loader only reads. `--no-write-lock-file` stops Nix from creating or
 //! updating `flake.lock` in the audited flake.
@@ -14,6 +15,7 @@ use std::process::Command;
 
 use serde_json::Value;
 
+use crate::model::FLAKE_LOCK;
 use crate::report::is_unsafe_char;
 
 /// The program we run. Found through `PATH`, like any other command.
@@ -89,12 +91,16 @@ impl Loader {
     }
 
     /// Evaluates `config.<option_path>` for this host and returns it as JSON.
+    /// [`FLAKE_LOCK`] gives the content of the flake's lock file instead.
     pub fn eval_option(&self, option_path: &str) -> Result<Value, LoadError> {
+        if option_path == FLAKE_LOCK {
+            return read_lock(NIX_PROGRAM, &self.flake);
+        }
         validate_option_path(option_path)?;
         let attr_path = format!("nixosConfigurations.{}.config.{}", self.host, option_path);
         let apply = projection_expr(option_path);
         let args = eval_args(&self.flake, &attr_path, apply);
-        run_nix_eval(NIX_PROGRAM, &args)
+        run_nix(NIX_PROGRAM, &args)
     }
 
     /// Evaluates multiple `config.<option_path>` attributes in a single batched
@@ -122,7 +128,9 @@ impl Loader {
 
         let mut valid_paths = Vec::with_capacity(option_paths.len());
         for path in option_paths {
-            if let Err(err) = validate_option_path(path) {
+            if path == FLAKE_LOCK {
+                results.insert(path.clone(), self.eval_option(path));
+            } else if let Err(err) = validate_option_path(path) {
                 results.insert(path.clone(), Err(err));
             } else {
                 valid_paths.push(path.clone());
@@ -136,7 +144,7 @@ impl Loader {
         let attr_path = format!("nixosConfigurations.{}.config", self.host);
         let args = eval_args(&self.flake, &attr_path, Some(&apply_expr));
 
-        match run_nix_eval(NIX_PROGRAM, &args) {
+        match run_nix(NIX_PROGRAM, &args) {
             Ok(Value::Object(mut map)) => {
                 for path in valid_paths {
                     let outcome = match map.remove(&path) {
@@ -219,6 +227,13 @@ fn projection_expr(option_path: &str) -> Option<&'static str> {
         "environment.variables" => Some(
             "v: if builtins.isAttrs v then builtins.mapAttrs (_: val: val != null && val != \"\" && val != []) v else v",
         ),
+        // Only what the rule needs; reading all of `nix.gc` could hit a removed option.
+        // `or null` because `tryEval` cannot catch a missing attribute.
+        "nix.gc" => Some("v: { automatic = v.automatic or null; options = v.options or null; }"),
+        // Names and versions only: a derivation in JSON is just its store path.
+        "environment.systemPackages" => Some(
+            "v: if builtins.isList v then builtins.map (p: let n = builtins.parseDrvName (p.name or \"\"); in { pname = p.pname or n.name; version = p.version or n.version; }) v else v",
+        ),
         _ => None,
     }
 }
@@ -255,12 +270,28 @@ fn build_batch_apply_expr(paths: &[String]) -> String {
     expr
 }
 
+/// Returns the content of the flake's lock file.
+///
+/// `nix flake metadata` also works for remote flakes, and for a flake without
+/// a lock file, for which Nix computes the locks without writing them.
+fn read_lock(program: &str, flake: &str) -> Result<Value, LoadError> {
+    let mut args = vec!["flake".to_string(), "metadata".to_string()];
+    args.extend(common_args());
+    args.push("--".to_string());
+    args.push(flake.to_string());
+    match run_nix(program, &args)? {
+        Value::Object(mut metadata) => metadata.remove("locks"),
+        _ => None,
+    }
+    .ok_or_else(|| LoadError::InvalidJson("`nix flake metadata` printed no locks".to_string()))
+}
+
 /// Returns the names of the NixOS configurations in a flake, that is, the
 /// attribute names of `nixosConfigurations`.
 pub fn list_hosts(flake: &str) -> Result<Vec<String>, LoadError> {
     validate_flake(flake)?;
     let args = eval_args(flake, "nixosConfigurations", Some("builtins.attrNames"));
-    let value = run_nix_eval(NIX_PROGRAM, &args)?;
+    let value = run_nix(NIX_PROGRAM, &args)?;
 
     let Some(items) = value.as_array() else {
         return Err(LoadError::InvalidJson(format!(
@@ -356,21 +387,8 @@ fn is_name_char(c: char) -> bool {
 /// Builds the arguments for `nix eval`. Each element becomes exactly one
 /// argument of the process; nothing is split on spaces or interpreted.
 fn eval_args(flake: &str, attr_path: &str, apply: Option<&str>) -> Vec<String> {
-    let mut args = vec![
-        "eval".to_string(),
-        // Flakes are still "experimental" in Nix; enable them for this
-        // command only instead of requiring a change to nix.conf.
-        "--extra-experimental-features".to_string(),
-        "nix-command flakes".to_string(),
-        "--json".to_string(),
-        // Read-only: never create or update flake.lock in the audited flake.
-        "--no-write-lock-file".to_string(),
-        // Never apply the `nixConfig` settings of the audited flake (for
-        // example extra binary caches), even if nix.conf would accept them.
-        "--option".to_string(),
-        "accept-flake-config".to_string(),
-        "false".to_string(),
-    ];
+    let mut args = vec!["eval".to_string()];
+    args.extend(common_args());
     if let Some(expression) = apply {
         args.push("--apply".to_string());
         args.push(expression.to_string());
@@ -384,10 +402,28 @@ fn eval_args(flake: &str, attr_path: &str, apply: Option<&str>) -> Vec<String> {
     args
 }
 
+/// Options that every `nix` command we run gets.
+fn common_args() -> Vec<String> {
+    vec![
+        // Flakes are still "experimental" in Nix; enable them for this
+        // command only instead of requiring a change to nix.conf.
+        "--extra-experimental-features".to_string(),
+        "nix-command flakes".to_string(),
+        "--json".to_string(),
+        // Read-only: never create or update flake.lock in the audited flake.
+        "--no-write-lock-file".to_string(),
+        // Never apply the `nixConfig` settings of the audited flake (for
+        // example extra binary caches), even if nix.conf would accept them.
+        "--option".to_string(),
+        "accept-flake-config".to_string(),
+        "false".to_string(),
+    ]
+}
+
 /// Runs `program` with `args` and parses its standard output as JSON.
 ///
 /// `program` is a parameter so tests can run a stand-in instead of Nix.
-fn run_nix_eval(program: &str, args: &[String]) -> Result<Value, LoadError> {
+fn run_nix(program: &str, args: &[String]) -> Result<Value, LoadError> {
     let output = match Command::new(program).args(args).output() {
         Ok(output) => output,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -551,27 +587,36 @@ mod tests {
 
     #[test]
     fn missing_program_is_reported_as_nix_not_found() {
-        let result = run_nix_eval("flakeaudit-test-no-such-program", &[]);
+        let result = run_nix("flakeaudit-test-no-such-program", &[]);
         assert_eq!(result, Err(LoadError::NixNotFound));
     }
 
     #[test]
     fn parses_standard_output_as_json() {
         // `echo` stands in for nix: it prints its argument and succeeds.
-        let result = run_nix_eval("echo", &["{\"enable\": true}".to_string()]);
+        let result = run_nix("echo", &["{\"enable\": true}".to_string()]);
         assert_eq!(result, Ok(serde_json::json!({ "enable": true })));
     }
 
     #[test]
+    fn a_lock_file_that_cannot_be_read_is_an_error() {
+        // `echo` prints the arguments, which is not JSON.
+        assert!(matches!(
+            read_lock("echo", "."),
+            Err(LoadError::InvalidJson(_))
+        ));
+    }
+
+    #[test]
     fn non_json_output_is_an_error() {
-        let result = run_nix_eval("echo", &["not json".to_string()]);
+        let result = run_nix("echo", &["not json".to_string()]);
         assert!(matches!(result, Err(LoadError::InvalidJson(_))));
     }
 
     #[test]
     fn failure_without_message_is_still_an_error() {
         // `false` exits with status 1 and prints nothing.
-        let result = run_nix_eval("false", &[]);
+        let result = run_nix("false", &[]);
         assert!(matches!(result, Err(LoadError::EvalFailed(_))));
     }
 

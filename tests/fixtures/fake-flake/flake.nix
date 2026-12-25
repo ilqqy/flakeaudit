@@ -6,8 +6,9 @@
 {
   outputs = { self }:
     let
-      # A configuration where every flakeaudit rule passes. The arguments
-      # are the few settings the other hosts change.
+      # A configuration where every flakeaudit rule passes, except BLOAT-005:
+      # Docker is off, so it does not apply. The arguments are the few
+      # settings the other hosts change.
       config =
         { permitRootLogin ? "no"
         , passwordAuthentication ? false
@@ -62,6 +63,19 @@
           security.apparmor.enable = true;
           virtualisation.docker.enable = false;
           security.auditd.enable = true;
+          nix.enable = true;
+          nix.gc = { automatic = true; options = "--delete-older-than 30d"; };
+          nix.optimise.automatic = true;
+          programs.nh.clean.enable = false;
+          boot.loader.systemd-boot = { enable = true; configurationLimit = 10; };
+          environment.systemPackages = [
+            { pname = "git"; version = "2.50.0"; }
+            { name = "vim-9.1"; }
+          ];
+          documentation.enable = true;
+          documentation.nixos.enable = false;
+          services.xserver.enable = false;
+          services.displayManager.enable = false;
         };
 
       # Four rules fail here: SSH-001 and SSH-002 (root login, passwords),

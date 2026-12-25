@@ -80,6 +80,7 @@ pub struct SecurityScore {
 }
 
 /// Computes a severity-weighted security score across all applicable findings.
+/// Bloat rules do not count: a full disk is not a weaker host.
 ///
 /// Weights: Critical=4, High=3, Medium=2, Low=1. `NotApplicable` findings are
 /// excluded; `Error` findings count against the score (fail-closed). A
@@ -91,7 +92,7 @@ pub fn security_score(findings: &[Finding]) -> SecurityScore {
     let mut applicable: usize = 0;
     let mut critical_not_passed = false;
 
-    for finding in findings {
+    for finding in findings.iter().filter(|f| !f.rule.is_bloat()) {
         let weight = match finding.rule.severity {
             Severity::Critical => 4,
             Severity::High => 3,
@@ -284,6 +285,19 @@ mod tests {
             },
             outcome,
         }
+    }
+
+    #[test]
+    fn bloat_does_not_change_the_security_score() {
+        let mut findings = vec![finding("FW-001", Severity::High, Outcome::Pass)];
+        let before = security_score(&findings);
+        findings.push(finding(
+            "BLOAT-001",
+            Severity::Low,
+            Outcome::Fail("x".to_string()),
+        ));
+        assert_eq!(security_score(&findings), before);
+        assert_eq!(before.grade, "A+");
     }
 
     #[test]

@@ -152,8 +152,9 @@ mod tests {
                 let (path, value) = line.split_once(" = ").unwrap();
                 let value = value.strip_suffix(';').unwrap();
                 // One token, one string or one list: valid as an argument.
-                let atomic =
-                    !value.contains(' ') || (value.starts_with('[') && value.ends_with(']'));
+                let string = value.starts_with('"') && value.ends_with('"');
+                let list = value.starts_with('[') && value.ends_with(']');
+                let atomic = !value.contains(' ') || string || list;
                 assert!(atomic, "{}: {line}", rule.id);
                 assert_eq!(
                     force_assignment(line),

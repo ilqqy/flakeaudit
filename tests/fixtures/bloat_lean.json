@@ -1,0 +1,47 @@
+{
+  "description": "Lean server: one nixpkgs, automatic cleanup, no desktop, no manual.",
+  "options": {
+    "flake.lock": {
+      "version": 7,
+      "root": "root",
+      "nodes": {
+        "root": { "inputs": { "nixpkgs": "nixpkgs", "home-manager": "home-manager" } },
+        "home-manager": {
+          "inputs": { "nixpkgs": ["nixpkgs"] },
+          "locked": { "type": "github", "owner": "nix-community", "repo": "home-manager", "narHash": "sha256-hm" }
+        },
+        "nixpkgs": {
+          "locked": { "type": "github", "owner": "NixOS", "repo": "nixpkgs", "narHash": "sha256-a" }
+        }
+      }
+    },
+    "nix.enable": true,
+    "nix.gc": { "automatic": true, "options": "--delete-older-than 30d" },
+    "programs.nh.clean.enable": false,
+    "nix.optimise.automatic": true,
+    "nix.settings": {},
+    "boot.loader.systemd-boot.enable": true,
+    "boot.loader.systemd-boot.configurationLimit": 10,
+    "virtualisation.docker.enable": true,
+    "virtualisation.docker.autoPrune.enable": true,
+    "environment.systemPackages": [
+      { "pname": "git", "version": "2.50.0" },
+      { "pname": "git", "version": "2.50.0" },
+      { "pname": "vim", "version": "9.1" }
+    ],
+    "documentation.enable": true,
+    "documentation.nixos.enable": false,
+    "services.xserver.enable": false,
+    "services.displayManager.enable": false
+  },
+  "expected": {
+    "BLOAT-001": "pass",
+    "BLOAT-002": "pass",
+    "BLOAT-003": "pass",
+    "BLOAT-004": "pass",
+    "BLOAT-005": "pass",
+    "BLOAT-006": "pass",
+    "BLOAT-007": "pass",
+    "BLOAT-008": "pass"
+  }
+}

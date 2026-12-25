@@ -1,0 +1,49 @@
+{
+  "description": "Every bloat rule fails. Garbage collection runs but keeps all generations.",
+  "options": {
+    "flake.lock": {
+      "version": 7,
+      "root": "root",
+      "nodes": {
+        "root": { "inputs": { "nixpkgs": "nixpkgs", "app": "app" } },
+        "app": {
+          "inputs": { "nixpkgs": "nixpkgs_2" },
+          "locked": { "type": "github", "owner": "example", "repo": "app", "narHash": "sha256-app" }
+        },
+        "nixpkgs": {
+          "locked": { "type": "github", "owner": "NixOS", "repo": "nixpkgs", "narHash": "sha256-a" }
+        },
+        "nixpkgs_2": {
+          "locked": { "type": "github", "owner": "nixos", "repo": "nixpkgs", "narHash": "sha256-b" }
+        }
+      }
+    },
+    "nix.enable": true,
+    "nix.gc": { "automatic": true, "options": "" },
+    "programs.nh.clean.enable": false,
+    "nix.optimise.automatic": false,
+    "nix.settings": {},
+    "boot.loader.systemd-boot.enable": true,
+    "boot.loader.systemd-boot.configurationLimit": null,
+    "virtualisation.docker.enable": true,
+    "virtualisation.docker.autoPrune.enable": false,
+    "environment.systemPackages": [
+      { "pname": "openjdk", "version": "25" },
+      { "pname": "openjdk", "version": "21" }
+    ],
+    "documentation.enable": true,
+    "documentation.nixos.enable": true,
+    "services.xserver.enable": false,
+    "services.displayManager.enable": true
+  },
+  "expected": {
+    "BLOAT-001": "fail",
+    "BLOAT-002": "fail",
+    "BLOAT-003": "fail",
+    "BLOAT-004": "fail",
+    "BLOAT-005": "fail",
+    "BLOAT-006": "fail",
+    "BLOAT-007": "fail",
+    "BLOAT-008": "fail"
+  }
+}

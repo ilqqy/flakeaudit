@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use serde_json::{json, Value};
 
-use crate::model::{Finding, Outcome, Severity};
+use crate::model::{Finding, Outcome, Severity, FLAKE_LOCK};
 
 use super::{display_order, outcome_message, Report};
 
@@ -83,6 +83,15 @@ fn security_severity_score(severity: Severity) -> &'static str {
 
 fn rule_descriptor(finding: &Finding) -> Value {
     let rule = &finding.rule;
+    // GitHub shows a rule as a security alert when it has `security-severity`.
+    let properties = if rule.is_bloat() {
+        json!({ "tags": ["maintainability", "nixos", "flake"] })
+    } else {
+        json!({
+            "tags": ["security", "nixos", "flake"],
+            "security-severity": security_severity_score(rule.severity),
+        })
+    };
     json!({
         "id": rule.id,
         "shortDescription": { "text": rule.title },
@@ -94,10 +103,7 @@ fn rule_descriptor(finding: &Finding) -> Value {
         "defaultConfiguration": {
             "level": sarif_level(rule.severity, &Outcome::Fail(String::new())),
         },
-        "properties": {
-            "tags": ["security", "nixos", "flake"],
-            "security-severity": security_severity_score(rule.severity),
-        }
+        "properties": properties,
     })
 }
 
@@ -113,7 +119,12 @@ fn result_entry(host: &str, finding: &Finding) -> Value {
         "[{host}] {kind} {}: {detail} (option: {})",
         rule.title, rule.option_path
     );
-    let logical_name = format!("nixosConfigurations.{host}.config.{}", rule.option_path);
+    let (file, logical_name) = if rule.option_path == FLAKE_LOCK {
+        (FLAKE_LOCK, FLAKE_LOCK.to_string())
+    } else {
+        let name = format!("nixosConfigurations.{host}.config.{}", rule.option_path);
+        ("flake.nix", name)
+    };
     let fingerprint = format!("{host}:{}:{}", rule.id, rule.option_path);
 
     json!({
@@ -123,7 +134,7 @@ fn result_entry(host: &str, finding: &Finding) -> Value {
         "locations": [
             {
                 "physicalLocation": {
-                    "artifactLocation": { "uri": "flake.nix" },
+                    "artifactLocation": { "uri": file },
                     "region": { "startLine": 1 }
                 },
                 "logicalLocations": [
@@ -168,5 +179,28 @@ mod tests {
             .collect();
         assert_eq!(ids, vec!["EX-005", "EX-002", "EX-003"]);
         assert_eq!(results[0]["level"], "error");
+    }
+
+    #[test]
+    fn a_lock_file_finding_is_not_a_security_alert() {
+        let mut report = sample_report();
+        for finding in &mut report.findings {
+            finding.rule.id = "BLOAT-001".to_string();
+            finding.rule.option_path = FLAKE_LOCK.to_string();
+        }
+        let parsed: Value = serde_json::from_str(&render_sarif(&report)).unwrap();
+        let run = &parsed["runs"][0];
+        let properties = &run["tool"]["driver"]["rules"][0]["properties"];
+        assert_eq!(properties["tags"][0], "maintainability");
+        assert!(properties["security-severity"].is_null());
+        let location = &run["results"][0]["locations"][0];
+        assert_eq!(
+            location["physicalLocation"]["artifactLocation"]["uri"],
+            FLAKE_LOCK
+        );
+        assert_eq!(
+            location["logicalLocations"][0]["fullyQualifiedName"],
+            FLAKE_LOCK
+        );
     }
 }
